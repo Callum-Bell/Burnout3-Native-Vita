@@ -1,0 +1,38 @@
+# portlibs_manifest.txt -- what tools/release/portlibs.py puts into the "port-libs" tree: the hand-written
+# game-derived files (plan 1.3) that the public source tree does not hold (tools/release/public_manifest.txt denies
+# them) but that regenerating gen/ or building the Vita eboot needs. The port-libs tree lives beside the decomp (its own
+# folder / repo), is fetched by the bootstrap, checked against its tree hash, and overlaid onto the public tree at the
+# same repo paths (portlibs.py overlay).
+#
+# Same rule syntax as public_manifest.txt ('+ <glob>' allow, '- <glob>' deny, deny wins, '**', trailing '/').
+# Every file allowed here must be denied by public_manifest.txt (portlibs.py export checks it), so the two trees never
+# overlap; a file denied there and not listed here is simply not shipped by anyone.
+
+# ---- needed to regenerate gen/ ----
+# the port tracks (decomp2host PORT_TRACKS rw / rwa / sce / lg, merged into the generated rw_* / rwa_* / sce_* / lg_*
+# units by their `// 0xADDR` markers; native_select.py reads the markers too)
++ src/libs/
+# the GtMath shadow headers: decomp2host's check compiles and operator scan, and ~1,200 generated units plus
+# the port's own sources include them (vita/CMakeLists.txt COMMON_INC)
++ include/gtmath/
+# the native_nm arena sites (decomp2host --mode native, the kept N5 sites): port trace data (generated units' lines),
+# read by regen.py / native_nm.py from config/arena_sites.tsv (fallback: gen/native_nm/arena_sites.tsv, the copy the
+# generator writes back into its output)
++ config/arena_sites.tsv
+
+# ---- needed to build the Vita eboot (vita/CMakeLists.txt) ----
+# the native hot functions (globbed in native mode: B3VITA_NATIVE=ON, which the release build uses)
++ src/native/native_hot/
+# render-lite (B3NM_RENDER) and traffic Draw lite: each holds a generated unit's namespace verbatim
+# (gen/native_nm/units/B3StreamedTrackPS2_0021D080.cpp, Draw__16CB3TrafficSystemFi.cpp)
++ src/native/native_render.cpp
++ src/native/native_render_tdlite.cpp
+# the hand version of VU0 image 323's specialisation (src/native/vu0_unit.cpp includes it)
++ src/native/vu0_spec323.h
+# the replay globe's header (src/b3replay/globe.cpp and view.cpp, the renderer)
++ src/b3replay/globe.h
+
+# ---- not shipped (denied by public_manifest.txt, not needed by the Vita build or the regen) ----
+#   tools/render/b3vucheck_*.cpp            PC-side VU check tools
+#   config/aliases.tsv                      the names layer (gen/readable), PC docs only
+#   assets/, docs/*, logs, notes            not build inputs

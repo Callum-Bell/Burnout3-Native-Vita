@@ -1,0 +1,9 @@
+// specular.frag for the Vita (SceShaccCg, fragment profile). Full-screen specular [C
+// CB3GraphicsManager::RenderFullScreenSpecular 0x2274B0]: every pixel gains colour x (its frame-buffer alpha / 128); the
+// pipeline blends DST_ALPHA / ONE, alpha left alone. Paired with fullscreen_v.cg (v_uv unused).
+uniform float4 colour;   // GS bytes / 255
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    return float4(colour.rgb, 0.0);
+}

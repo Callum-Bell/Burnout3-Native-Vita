@@ -1,0 +1,26 @@
+// MENU-60 (B3NATIVE_MOVIE_GPUCSC=1): a movie picture's Y / Cb / Cr planes (L8 textures, point sampled, the chroma at half
+// size: texel (x / 2, y / 2)) to the RGBA image the movie worker made on the CPU (FE-7's linear image): the IPU's CSC
+// as src/native/mpeg_dsp.h csc_chroma + csc_pixel run it (b3host/movie_csc.h movie_csc_ref), alpha 0xFF. Every term is
+// an integer in floats: the bytes from the fetch (n / 255 -> n), the products by k / 64 (k = 0x95, 0xCC, 0x68, 0x32,
+// 0x102: each k / 64 has at most 9 significant bits, so the product of an 8-bit value is exact), floor for the >> 6
+// (& ~0x3F) and for fin's (v + 1) >> 1, the clip; the output byte n as (n + 0.25) / 255 (the same byte rounded or
+// truncated, in half or full precision). Drawn over a target the picture's size (fullscreen_v.cg: v_uv at the texel
+// centres). Paired with fullscreen_v.cg.
+uniform sampler2D ytex : TEXUNIT0;
+uniform sampler2D cbtex : TEXUNIT1;
+uniform sampler2D crtex : TEXUNIT2;
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    float y = floor(tex2D(ytex, v_uv).r * 255.0 + 0.5);
+    float cb = floor(tex2D(cbtex, v_uv).r * 255.0 + 0.5) - 128.0;
+    float cr = floor(tex2D(crtex, v_uv).r * 255.0 + 0.5) - 128.0;
+    float yt = floor((y - 16.0) * 2.328125);   // 0x95 / 64
+    float cr4 = floor(cr * 3.1875);            // 0xCC / 64
+    float cr5 = floor(cr * 1.625);             // 0x68 / 64
+    float cb4 = floor(cb * 0.78125);           // 0x32 / 64
+    float cb5 = floor(cb * 4.03125);           // 0x102 / 64
+    float3 v = float3(yt + cr4, yt - cb4 - cr5, yt + cb5);
+    float3 c = clamp(floor((v + 1.0) * 0.5), 0.0, 255.0);
+    return float4((c + 0.25) * (1.0 / 255.0), 1.0);
+}

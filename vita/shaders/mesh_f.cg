@@ -1,0 +1,188 @@
+// mesh.frag for the Vita (SceShaccCg, fragment profile). Paired with mesh_v.cg.
+// params.w: 0 simple model, 1 track model, 2 sky, 4 line mesh.
+// The GLSL's uint bit tests of TEST_1 (gs.x, < 2^14) are done with exact float arithmetic (no integer ops).
+// v_line arrives premultiplied by clip w (no `noperspective` in this dialect): divided by v_w here.
+uniform sampler2D tex : TEXUNIT0;
+uniform float4 tint;       // RGBA multiplier (simple model); track model: a >= 0 = blend by this constant (GS ALPHA FIX)
+uniform float4 light_dir;  // xyz: direction to the light (normalized)
+uniform float4 params;     // x: alpha reference (discard below), y: lighting amount, z: 1 = keep alpha / 0 = opaque, w: model
+uniform float4 gs;         // track model: x: GS TEST_1, y: 1 = textured, z: 1 = blended draw, w: the sharp alpha threshold (0: off)
+uniform float4 fog;        // z_scale, z_shift, fog_max, fog_sky
+uniform float4 fog_colour; // rgb in frame units, a = 1: fog on
+#if defined(FV_MODEL) && !defined(FV_FOGALU) && !defined(FV_VFOG)
+uniform sampler2D fogtab : TEXUNIT1;   // the variants: fog_amount's value per CLUT index (256 x 1, F32, point sampled)
+#endif
+#ifdef FV_ATU
+// gpu2 (b3gfx_gxm.cpp B3VITA_GPU_ATU): the track model's TEST_1 decoded once a draw: the GS alpha byte passes iff
+// x <= a <= y and a != z (a is a whole number: the same tests as the bit decode below)
+uniform float4 atst;
+#endif
+// RES-G2 (b3gfx_gxm_punch.inc, B3VITA_GPU_PUNCH): FV_ATONLY defined: the track / simple model's alpha test (the same texel
+// alpha byte and TEST_1 / alpha reference, the same discard) and nothing else: the depth-only pre-pass of a discard draw
+// gpu2 (B3VITA_GPU_HALF, opt-in): FV_HALF defined: the track model's colour (not its alpha byte, fog depth or test) in
+// half precision (to the eye the same; the output is 8 bits a channel)
+
+// Variants (b3gfx_gxm.cpp mesh_f_variant): the source compiled with FV_MODEL (params.w), FV_ATEST (the alpha test can
+// drop a pixel), FV_FOG (fog_colour.a > 0.5), FV_SHARP (gs.w > 0), FV_TEX (gs.y > 0.5) defined, each the value the
+// uniform holds for the draw: the same arithmetic with the per-draw branches decided, and no discard (which costs the
+// GPU its hidden-surface removal) where no pixel can be dropped. Undefined: the uniforms decide (the uber shader).
+#ifdef FV_MODEL
+#define P_MODEL FV_MODEL
+#define P_ATEST (FV_ATEST != 0)
+#define P_FOG (FV_FOG != 0)
+#define P_SHARP (FV_SHARP != 0)
+#define P_TEX (FV_TEX != 0)
+#else
+#define P_MODEL params.w
+#define P_ATEST true
+#define P_FOG (fog_colour.a > 0.5)
+#define P_SHARP (gs.w > 0.0)
+#define P_TEX (gs.y > 0.5)
+#endif
+
+float b3_trunc(float x) { return x < 0.0 ? -floor(-x) : floor(x); }
+
+// floor(v / 2^sh) mod m for an integer-valued v >= 0 (the GLSL's (v >> sh) & (m - 1)), exact in float
+float bitfield(float v, float div, float m)
+{
+    float q = floor(v / div);
+    return q - m * floor(q / m);
+}
+
+// The game's fog [C CB3Fog::Render 0x2419C0 / GenerateClut 0x2413E0]: (Z = zShift + zScale / w) >> 8 indexes a CLUT;
+// only Z < 0xFFFF is fogged.
+float fog_amount(float w)
+{
+#ifdef FV_VFOG
+    // WP-B O6 (b3gfx_gxm.cpp B3VITA_GPU_VFOG, the 60 FPS mode): v_w holds the fog factor (mesh_v.cg VV_VFOG), per vertex
+    // and interpolated: no table read, no per-pixel reciprocal
+    return w;
+#elif defined(FV_FOGALU)
+    // gpu12 (b3gfx_gxm.cpp B3VITA_GPU_FOGALU, the 60 FPS mode): the table's expressions here, branch-free, in place of the
+    // fogtab read (a dependent texture read every fogged pixel: S77's static race frame 16.7 ms of 3D, 13.0 without fog).
+    // The same index and the same 1/128 steps; the reciprocals' last bits may differ from the CPU's table (a step flips
+    // now and then: equivalent to the eye).
+    float z = fog.y + fog.x / w;
+    float i = floor(max(z, 0.0) * (1.0 / 256.0));   // int(max(z, 0.0)) >> 8 (z >= 0: floor(floor(z) / 256) = floor(z / 256))
+    float t = (1.4 / (0.4 + (i - 12.0) * (1.0 / 243.0)) - 1.0) * 0.4;
+    float u = 1.0 - t;
+    t = t < 0.75 ? t * t * 1.3333334 : 1.0 - 4.0 * u * u;
+    float v = i < 12.0 ? fog.z : t * fog.z;
+    v = i < 1.0 ? fog.w : v;
+    v = clamp(floor(0.5 + 128.0 * v), 0.0, 255.0) * (1.0 / 128.0);   // (q < 0: floor or trunc, the clamp gives 0 alike)
+    return (w > 0.0 && z < 65535.0) ? v : 0.0;
+#else
+    if (w <= 0.0) return 0.0;
+    float z = fog.y + fog.x / w;
+    if (z >= 65535.0) return 0.0;
+    float i = floor(b3_trunc(max(z, 0.0)) / 256.0);   // int(max(z, 0.0)) >> 8
+#ifdef FV_MODEL
+    // the rest as a table (b3gfx_gxm.cpp fog_table: the same expressions per index, i in 0..255)
+    return tex2D(fogtab, float2((i + 0.5) / 256.0, 0.5)).x;
+#else
+    float v;
+    if (i == 0.0) v = fog.w;
+    else if (i < 12.0) v = fog.z;
+    else {
+        float t = (1.4 / (0.4 + (i - 12.0) / 243.0) - 1.0) / 2.5;
+        t = t < 0.75 ? t * t * 1.3333334 : 1.0 - 4.0 * (1.0 - t) * (1.0 - t);
+        v = t * fog.z;
+    }
+    return clamp(b3_trunc(0.5 + 128.0 * v), 0.0, 255.0) / 128.0;
+#endif
+#endif
+}
+
+// GPU-14 (b3gfx_gxm_gpu14.inc, B3VITA_GPU_HVARY bit 4): FV_HV defined (track / sky variants only): the vertex colour
+// v_color (Cf / 128, 0..2) and, with FV_VFOG, the fog factor v_w iterated in half precision; v_uv stays float. The
+// arithmetic after the read is float as before (to the eye the same; the start check reports the bytes).
+#ifdef FV_HV
+#define FV_TC half4
+#ifdef FV_VFOG
+#define FV_TW half
+#else
+#define FV_TW float
+#endif
+#else
+#define FV_TC float4
+#define FV_TW float
+#endif
+float4 main(float2 v_uv : TEXCOORD0,
+            FV_TC v_color_i : TEXCOORD1,
+            float3 v_normal : TEXCOORD2,
+            FV_TW v_w_i : TEXCOORD3,
+            float2 v_line_w : TEXCOORD4) : COLOR
+{
+    float4 v_color = (float4)v_color_i;
+    float v_w = (float)v_w_i;
+    if (P_MODEL > 3.5) {
+        // Line meshes (type 3): Cd - Cs x coverage (REVERSE_SUBTRACT, ONE, ONE); frame alpha = coverage; fogged by
+        // (1 - f) at the wire's depth.
+        float2 v_line = v_line_w / v_w;   // the screen-linear (noperspective) value
+        float cov = clamp(v_line.y + 0.5 - abs(v_line.x), 0.0, 1.0);
+        float3 cs = min(v_color.rgb * (128.0 / 255.0), float3(1.0, 1.0, 1.0)) * v_normal.x;
+        float f = P_FOG ? min(fog_amount(v_w), 1.0) : 0.0;
+        return float4(cs * (cov * (1.0 - f)), cov * (1.0 - f));
+    }
+    if (P_MODEL > 0.5) {   // 1: track model, 2: sky
+        // The GS with TEX0 TFX = MODULATE, TCC = 1: Cv = Ct * Cf >> 7 (clamped), Av = At * Af >> 7; untextured: Cv = Cf.
+        bool textured = P_TEX;
+        float4 t = textured ? tex2D(tex, v_uv) : float4(0.0, 0.0, 0.0, 0.0);
+        // Magnified coverage alpha: threshold at gs.w with a one-pixel ramp (display choice).
+        if (P_SHARP) {
+            float aw = fwidth(t.a);
+            if (gs.w > 0.0) t.a = clamp((t.a - gs.w) / max(aw, 1.0 / 64.0) + 0.5, 0.0, 1.0);
+        }
+#ifdef FV_HALF
+        half3 c = textured ? min((half3)t.rgb * (half3)v_color.rgb, half3(1.0, 1.0, 1.0))
+                           : min((half3)v_color.rgb * (half)(128.0 / 255.0), half3(1.0, 1.0, 1.0));
+#else
+        float3 c = textured ? min(t.rgb * v_color.rgb, float3(1.0, 1.0, 1.0))
+                            : min(v_color.rgb * (128.0 / 255.0), float3(1.0, 1.0, 1.0));
+#endif
+        float a = textured ? floor(t.a * 128.0 * v_color.a) : floor(v_color.a * 128.0);  // GS alpha byte
+        // TEST_1: ATE bit 0, ATST bits 1-3, AREF bits 4-11, AFAIL bits 12-13 (0 = keep: the pixel is dropped).
+#if defined(FV_ATU) && defined(FV_AT1)
+        // GPU-18 SHCUT MESHAT1 (b3gfx_gxm_gpu18.inc): GEQUAL / GREATER (atst.y 1e9, atst.z -1): a in [0, 255] never passes
+        // atst.y nor equals -1, so the interval's lower end alone decides (the same pixels dropped)
+        if (P_ATEST && a < atst.x) discard;
+#elif defined(FV_ATU)
+        if (P_ATEST && (a < atst.x || a > atst.y || a == atst.z)) discard;
+#else
+        float test = floor(gs.x);   // uint(gs.x) (gs.x >= 0)
+        if (P_ATEST && bitfield(test, 1.0, 2.0) != 0.0 && bitfield(test, 4096.0, 4.0) == 0.0) {
+            float atst = bitfield(test, 2.0, 8.0);
+            float aref = bitfield(test, 16.0, 256.0);
+            bool passed = atst == 1.0 || (atst == 2.0 && a < aref) || (atst == 3.0 && a <= aref) || (atst == 4.0 && a == aref) ||
+                          (atst == 5.0 && a >= aref) || (atst == 6.0 && a > aref) || (atst == 7.0 && a != aref);
+            if (!passed) discard;
+        }
+#endif
+#ifdef FV_ATONLY
+        // RES-G2 (b3gfx_gxm_punch.inc, B3VITA_GPU_PUNCH): the punch pre-pass: the alpha test alone, no colour (mask NONE)
+        return float4(0.0, 0.0, 0.0, 0.0);
+#endif
+        // Alpha = As / 128; FIX blends use the constant instead.
+        float oa = tint.a >= 0.0 ? tint.a : a / 128.0;
+        if (P_FOG && P_MODEL < 1.5) {
+            // opaque draws: fog here and scale the alpha the specular pass reads by (1 - f)
+            float f = min(fog_amount(v_w), 1.0);
+#ifdef FV_HALF
+            c = lerp(c, (half3)fog_colour.rgb, (half)f);
+#else
+            c = lerp(c, fog_colour.rgb, f);
+#endif
+            if (gs.z < 0.5) oa *= 1.0 - f;
+        }
+        return float4(c, oa);
+    }
+    float4 cc = v_color * tint * tex2D(tex, v_uv);
+    if (P_ATEST && cc.a < params.x) discard;
+#ifdef FV_ATONLY
+    return float4(0.0, 0.0, 0.0, 0.0);   // RES-G2: the punch pre-pass (as above)
+#endif
+    float ndl = abs(dot(normalize(v_normal), light_dir.xyz));
+    cc.rgb *= lerp(1.0, 0.45 + 0.55 * ndl, params.y);
+    // Frame alpha 0 for opaque simple draws (the full-screen specular adds S x Ad).
+    return float4(cc.rgb, params.z > 0.5 ? cc.a : 0.0);
+}

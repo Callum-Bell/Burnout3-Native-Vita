@@ -1,0 +1,183 @@
+# public_manifest.txt -- what tools/release/export_public.py copies into the public source tree,
+# and what the release scan treats as "must not be in the public tree".
+#
+# Rules, one per line:
+#   + <glob>        allow: a tracked file is exported only if it matches at least one '+' rule
+#   - <glob>        deny:  ... and no '-' rule (deny always wins over allow)
+#   hash-allow <hex prefix>   a documented hash the scan does not report (>= 8 hex digits)
+#   id-allow <token>          a documented disc/product id the scan does not report
+#   size-allow <path>         a reviewed large text file the scan does not report
+#   user-allow <name>         a made-up home-folder name (tests, docs) the scan does not report
+# Globs match the repo-relative POSIX path: '*' and '?' stay inside one path component,
+# '**' matches any number of directories, and a trailing '/' means "everything under this directory".
+# Matching is case-sensitive. Blank lines and '#' comments are ignored.
+
+# ---- allow: what an end user needs to build the Vita VPK from their own disc ----
+# The public tree is the Vita build-from-ISO tree only: the port's code the vita-release preset compiles, the regen
+# tools and their inputs, the bootstrap, and the docs / licences. A tracked file no rule names ("unlisted") is not
+# exported: the PC build, the mod kit, tests and development tools stay in the development repo.
+# (Checked against the inputs Ninja recorded for a full vita-release build plus the include closure of those sources,
+# and by a build from the exported tree that gave the reference eboot.)
+#
+# top-level texts (README.md, THIRD-PARTY-NOTICES.md, .gitattributes, .gitignore are written when the tree is
+# exported)
++ LICENSE
++ README.md
++ THIRD-PARTY-NOTICES.md
++ .gitattributes
++ .gitignore
+# the port's code the Vita build compiles or includes (directories with any such file are kept whole)
++ src/audio/
++ src/b3asset/
++ src/b3host/
++ src/b3mod/
++ src/b3replay/
++ src/b3report/
++ src/b3settings/
++ src/b3view/
++ src/gameview/
++ src/native/
++ src/third_party/
++ src/b3gfx/b3gfx_math.inc
++ include/
++ sdk/include/b3mod_api.h
++ vita/CMakeLists.txt
++ vita/CMakePresets.json
++ vita/compat/
++ vita/shaders/*.cg
++ vita/src/
+# the bubble's pictures (the game's artwork; the owner's decision, 2026-12-23: every VPK has them)
++ vita/livearea/
++ vita/tools/clear_neon_align.py
+# the port's own option headers and the play loop the eboot compiles (tools/native/*.h, two .cpp), the post-link check,
+# and the generators regen.py runs (tools/native, tools/decomp2host, tools/render/vu1_aot_particles.py)
++ tools/native/*.h
++ tools/native/gameview_native.cpp
++ tools/native/native_play.cpp
++ tools/native/b3mode_check.py
++ tools/native/bundle_check.py
++ tools/native/gen_table.py
++ tools/native/native_select.py
++ tools/native/vu0_aot.py
++ tools/native/vu0_aot_images.sha256
++ tools/native/vu0_lazy.py
++ tools/native/vu0_spec.py
++ tools/native/vu0_sphere16.py
++ tools/decomp2host/decomp2host.py
++ tools/decomp2host/eeasm.py
++ tools/decomp2host/native_nm.py
++ tools/decomp2host/native_nm_arena.py
++ tools/decomp2host/replay.py
++ tools/decomp2host/split_arrays.py
++ tools/decomp2host/split_census.py
++ tools/render/vu1_aot_particles.py
+# the build-from-ISO pipeline (build_from_iso.bat -> bootstrap.py) and the modules it imports, its pins and tests
++ build_from_iso.bat
++ tools/release/bootstrap.py
++ tools/release/iso9660.py
++ tools/release/regen.py
++ tools/release/portlibs.py
++ tools/release/export_public.py
++ tools/release/toolchain.json
++ tools/release/public_manifest.txt
++ tools/release/portlibs_manifest.txt
++ tools/release/test_bootstrap.py
++ tools/release/test_iso9660.py
++ tools/release/licenses/
+# the regen inputs: generator configuration, the hashes of the generated files, and the replayed check-compile
+# answers (unit-text hashes, diagnostics and symbol names, no code)
++ config/
++ release/manifest/
++ release/replay/
+# docs: building from your own disc
++ docs/BUILDING.md
+# the README's header picture and screenshots (captured on the Vita)
++ docs/vita/
+
+# ---- deny: generated game code (regenerated at build time from the decomp + the user's own disc) ----
+- gen/
+- build/
+- build-*/
+- build_*/
+
+# ---- deny: hand-written game-derived code ----
+# These come from the separate port-libs tree instead (tools/release/portlibs_manifest.txt lists the ones the regen
+# and the Vita build need; tools/release/portlibs.py exports, verifies and overlays it). The rest are not shipped.
+- src/libs/
+- src/native/native_hot/
+- src/native/vu0_spec323.h
+# copies of generated units (their namespaces verbatim: B3StreamedTrackPS2_0021D080's DoUnitFrustumTesting,
+# CB3TrafficSystem::Draw), like native_hot
+- src/native/native_render.cpp
+- src/native/native_render_tdlite.cpp
+- include/gtmath/
+- src/b3replay/globe.h
+- tools/render/b3vucheck_*.cpp
+# decomp-derived name list
+- config/aliases.tsv
+# the native_nm arena sites: port trace data (generated units' lines), shipped in port-libs (gen/native_nm's copy is
+# denied with gen/ above)
+- config/arena_sites.tsv
+
+# ---- deny: game artwork, logos and in-game imagery ----
+- assets/
+- docs/logo.png
+- docs/screenshots/
+# (include/b3port/app_icon_data.h, the port's app icon as RGBA bytes, is cleared by the author to ship here under MIT)
++ include/b3port/app_icon_data.h
+size-allow include/b3port/app_icon_data.h
+- **/sce_sys/
+- **/*.ico
+- **/*.icns
+
+# ---- deny: not part of the Vita build (in kept directories; the development repo's own files are named in its
+# private_manifest.txt) ----
+- **/*.log
+- **/*.sav
+
+# ---- deny: disc images, executables and packages, wherever they appear ----
+- **/*.iso
+- **/*.cue
+- **/*.chd
+- **/*.elf
+- **/*.vpk
+- **/*.pkg
+- **/SLUS_*
+- **/eboot.bin
+
+# ---- development-repo rules (only in the development repo; not in the public tree) ----
+include-optional private_manifest.txt
+
+# ---- documented ids and hashes the scan accepts ----
+# the one supported disc (NTSC-U) and its executable name
+id-allow SLUS-21050
+id-allow SLUS_210.50
+id-allow SLUS_21050
+id-allow SLUS-210.50
+# the retail executable's published sha256 / sha1 and the decomp pin
+hash-allow e118dba952bf9fde
+hash-allow 332be40d6081b8b5
+hash-allow 953597f5074f92a1
+hash-allow 8742f8a0
+
+# ---- made-up home-folder names used by tests and docs (not real users) ----
+user-allow deck
+user-allow jane
+user-allow sam
+user-allow bob
+user-allow u
+user-allow m
+user-allow p
+user-allow me
+user-allow some
+user-allow b3port
+user-allow josé
+user-allow jürgen
+
+# ---- reviewed large text files (the port's own generated sources) ----
+# the port's own settings text in its translations
+size-allow include/b3settings/i18n.h
+# the regen pins (tools/release/regen.py): sha256 lines of the generated files, and the replayed check-compile
+# answers (unit-text hashes, diagnostics, symbol names; scanned: no paths, names or e-mail addresses)
+size-allow release/manifest/gen.sha256
+size-allow release/replay/check_compiles.jsonl.gz

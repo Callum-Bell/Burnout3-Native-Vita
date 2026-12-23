@@ -1,0 +1,72 @@
+// post.frag for the Vita (SceShaccCg, fragment profile). The bloom (post1, docs/native-renderer.md §25; CB3Bloom::Render
+// 0x2659C0). Frame units: GS bytes / 255. Paired with fullscreen_v.cg.
+//   mode 0  FirstDownsample: the frame's bright part into H, n x n taps over the H texel's footprint
+//   mode 1  SecondDownsample: H -> Q, x 135/128
+//   mode 2  Blur, one of its four passes on Q (offset b.xy texels)
+//   mode 3  Blend: P = min(1, w Q + keep P), or Q (reset), or P (freeze)
+//   mode 4  CopyToScreen: P x intensity added to the frame (RGB only); PC: B-spline upsample
+uniform sampler2D src : TEXUNIT0;
+uniform sampler2D src2 : TEXUNIT1;
+uniform float4 a;   // x: mode; y: taps per axis (mode 0); z: 1 = B-spline upsample (mode 4)
+uniform float4 b;   // mode 0: c, k1, k2, k3 (k / 128); mode 2: offset xy (texels); mode 3: w, keep, 1 = reset, 1 = freeze; mode 4: intensity
+uniform float4 c;   // xy: the destination's texel size (uv); zw: the source's texel size (uv)
+
+float3 bright(float3 v)
+{
+    return min(max(min(v, float3(1.0, 1.0, 1.0)) - b.x, float3(0.0, 0.0, 0.0)) * b.y, float3(1.0, 1.0, 1.0));
+}
+
+// Cubic B-spline through four bilinear taps (the standard trick): smooth, no ringing
+float3 bspline(sampler2D t, float2 uv, float2 texel)
+{
+    float2 p = uv / texel - 0.5;
+    float2 f = frac(p);
+    float2 i = floor(p);
+    float2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0;
+    float2 w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+    float2 w2 = (1.0 + 3.0 * f + 3.0 * f * f - 3.0 * f * f * f) / 6.0;
+    float2 w3 = f * f * f / 6.0;
+    float2 g0 = w0 + w1;
+    float2 g1 = w2 + w3;
+    float2 h0 = (i - 0.5 + w1 / g0) * texel;   // texel centres at (k + 0.5) x texel
+    float2 h1 = (i + 1.5 + w3 / g1) * texel;
+    return g0.y * (g0.x * tex2D(t, float2(h0.x, h0.y)).rgb + g1.x * tex2D(t, float2(h1.x, h0.y)).rgb) +
+           g1.y * (g0.x * tex2D(t, float2(h0.x, h1.y)).rgb + g1.x * tex2D(t, float2(h1.x, h1.y)).rgb);
+}
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    int mode = (int)(a.x + 0.5);
+    float4 out_color;
+    if (mode == 0) {
+        int n = (int)(a.y + 0.5);
+        float3 s = float3(0.0, 0.0, 0.0);
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x) {
+                float2 o = (float2((float)x, (float)y) + 0.5) / (float)n - 0.5;
+                s += bright(tex2D(src, v_uv + o * c.xy).rgb);
+            }
+        s /= (float)(n * n);
+        out_color = float4(min(min(s * b.w, float3(1.0, 1.0, 1.0)) * b.z, float3(1.0, 1.0, 1.0)), 1.0);
+    } else if (mode == 1) {
+        out_color = float4(min(tex2D(src, v_uv).rgb * (135.0 / 128.0), float3(1.0, 1.0, 1.0)), 1.0);
+    } else if (mode == 2) {
+        float3 h = tex2D(src, v_uv).rgb;
+        float3 s = min(tex2D(src, v_uv + b.xy * c.zw).rgb * (138.0 / 128.0), float3(1.0, 1.0, 1.0));
+        out_color = float4(min(h + (s - h) * (84.0 / 128.0), float3(1.0, 1.0, 1.0)), 1.0);
+    } else if (mode == 3) {
+        float3 q = tex2D(src, v_uv).rgb;
+        float3 p = tex2D(src2, v_uv).rgb;
+        float3 r;
+        if (b.w > 0.5) r = p;
+        else if (b.z > 0.5) r = q;
+        else r = min(b.x * q + b.y * p, float3(1.0, 1.0, 1.0));
+        out_color = float4(r, 1.0);
+    } else {
+        float3 p;
+        if (a.z > 0.5) p = bspline(src, v_uv, c.zw);
+        else p = tex2D(src, v_uv).rgb;
+        out_color = float4(p * b.x, 0.0);
+    }
+    return out_color;
+}

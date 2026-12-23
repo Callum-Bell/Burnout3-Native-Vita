@@ -1,0 +1,40 @@
+// WP-R (B3NATIVE_SIXTY_REPROJ=1, the 60 mode's in-between frames; b3gfx_gxm_reproj.inc). The kept tick frame's 3D
+// (its colour, `scene` in copy_f, and its depth, `depth` here) warped to the in-between frame's view as a grid mesh: each
+// grid vertex sits at a source position `corner` (0..1, y down; the outer ring lies outside the screen), takes the tick
+// frame's depth there (point sampled, clamped to the edge) and goes where that point of the world is in the new view:
+// clip = A x (x_ndc, y_ndc, depth, 1), A = VP_new x inv(VP_tick) for the world (`stat`, its rows); a point inside one
+// of four cars' boxes (the tick's box: rows 0..2 of car[7 i] give c, |c| < w inside, w = the source point's world w)
+// moves with that car instead (rows 3..6: VP_new x body_new x inv(body_tick) x inv(VP_tick)). Car 0 (the player's) wins
+// over the others. An unused car's rows are 2 x wrow (never inside). The colour is the tick frame's at the clamped
+// source position (copy_f's v_uv): the triangles that span a depth edge stretch over what the tick frame did not see.
+// Matrices as float4 rows (dot products): no transpose questions.
+void main(float2 corner,
+          uniform sampler2D depth : TEXUNIT0,
+          uniform float4 stat[4],
+          uniform float4 wrow,
+          uniform float4 car[28],
+          out float4 o_pos : POSITION,
+          out float2 v_uv : TEXCOORD0)
+{
+    float2 s = clamp(corner, 0.0, 1.0);
+    float d = tex2Dlod(depth, float4(s.x, s.y, 0.0, 0.0)).x;
+    float4 p = float4(corner.x * 2.0 - 1.0, 1.0 - corner.y * 2.0, d, 1.0);
+    float w = dot(wrow, p);
+    float4 o = float4(dot(stat[0], p), dot(stat[1], p), dot(stat[2], p), dot(stat[3], p));
+    float3 c;
+    float m;
+    c = float3(dot(car[21], p), dot(car[22], p), dot(car[23], p));
+    m = max(max(abs(c.x), abs(c.y)), abs(c.z));
+    if (m < w) o = float4(dot(car[24], p), dot(car[25], p), dot(car[26], p), dot(car[27], p));
+    c = float3(dot(car[14], p), dot(car[15], p), dot(car[16], p));
+    m = max(max(abs(c.x), abs(c.y)), abs(c.z));
+    if (m < w) o = float4(dot(car[17], p), dot(car[18], p), dot(car[19], p), dot(car[20], p));
+    c = float3(dot(car[7], p), dot(car[8], p), dot(car[9], p));
+    m = max(max(abs(c.x), abs(c.y)), abs(c.z));
+    if (m < w) o = float4(dot(car[10], p), dot(car[11], p), dot(car[12], p), dot(car[13], p));
+    c = float3(dot(car[0], p), dot(car[1], p), dot(car[2], p));
+    m = max(max(abs(c.x), abs(c.y)), abs(c.z));
+    if (m < w) o = float4(dot(car[3], p), dot(car[4], p), dot(car[5], p), dot(car[6], p));
+    o_pos = o;
+    v_uv = s;
+}

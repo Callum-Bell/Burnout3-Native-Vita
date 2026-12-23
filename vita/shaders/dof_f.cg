@@ -1,0 +1,94 @@
+// dof.frag for the Vita (SceShaccCg, fragment profile). Depth of field (photo2; photo mode only): a bokeh-style gather
+// blur on the frame's depth. Paired with fullscreen_v.cg.
+//   mode 0  prep, into the half-size buffer W: rgb = the 2 x 2 average of the frame (one bilinear tap), a = the view
+//           distance (m) of the nearest of the four frame pixels (the depth pre-pass, reverse-Z)
+//   mode 1  gather, W -> G: a golden-angle spiral over the disc of the largest blur; a = the near-foreground share
+//   mode 2  composite over the frame (alpha blend, RGB only)
+// Blur circle (signed, W pixels): R x clamp((z - F) / z, -1, 1); F <= 0: autofocus (median of five) x focus scale.
+// `depth` is read through tex2D(...).r: see the README (an F32 texture reads 0 through tex2D with the stock compiler).
+uniform sampler2D src : TEXUNIT0;     // mode 0: the frame; 1: W (bilinear); 2: G
+uniform sampler2D src_n : TEXUNIT1;   // mode 1: W (nearest)
+uniform sampler2D depth : TEXUNIT2;   // the depth pre-pass (nearest)
+uniform float4 a;   // x: mode, y: R (largest circle radius, W pixels), z: the spiral's radius step, w: F (m; <= 0: autofocus)
+uniform float4 b;   // row 3 of the inverse view-projection: view distance = 1 / dot(b, (ndc x, ndc y, depth, 1))
+uniform float4 c;   // xy: W's texel size (uv), zw: the frame's texel size (uv)
+uniform float4 d;   // x: autofocus scale, y: the largest tap count, z: 1 = the circles in false colour
+uniform float4 e;   // xy: the autofocus point (uv)
+
+float view_z(float2 uv, float dz)
+{
+    float w = dot(b, float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, dz, 1.0));
+    return w > 1.0 / 60000.0 ? min(1.0 / w, 60000.0) : 60000.0;   // the cleared far plane (0): "infinitely" far
+}
+
+float depth_z(float2 uv)
+{
+    return view_z(uv, tex2D(depth, uv).r);
+}
+
+float focus()
+{
+    if (a.w > 0.0) return a.w;
+    float2 p = e.xy;
+    float s0 = depth_z(p), s1 = depth_z(p + float2(-0.01, 0.0)), s2 = depth_z(p + float2(0.01, 0.0));
+    float s3 = depth_z(p + float2(0.0, -0.015)), s4 = depth_z(p + float2(0.0, 0.015));
+    // the median of five (a stray far or near pixel at the centre does not move the focus)
+    float lo = min(s0, s1), hi = max(s0, s1);
+    float lo2 = min(s2, s3), hi2 = max(s2, s3);
+    float m1 = max(lo, lo2), m2 = min(hi, hi2);   // the 2nd and 3rd of s0..s3 lie in [m1, m2]
+    float med = clamp(s4, min(m1, m2), max(m1, m2));
+    return max(0.05, med * d.x);
+}
+
+float coc(float z, float f)
+{
+    return a.y * clamp((z - f) / z, -1.0, 1.0);
+}
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    int mode = (int)(a.x + 0.5);
+    float4 out_color;
+    if (mode == 0) {
+        float3 rgb = tex2D(src, v_uv).rgb;
+        float2 h = 0.5 * c.zw;
+        float d0 = max(max(tex2D(depth, v_uv + float2(-h.x, -h.y)).r, tex2D(depth, v_uv + float2(h.x, -h.y)).r),
+                       max(tex2D(depth, v_uv + float2(-h.x, h.y)).r, tex2D(depth, v_uv + float2(h.x, h.y)).r));   // reverse-Z: nearest
+        out_color = float4(rgb, view_z(v_uv, d0));
+    } else if (mode == 1) {
+        float f = focus();
+        float4 c0 = tex2D(src_n, v_uv);
+        float zc = c0.a;
+        float size_c = abs(coc(zc, f));
+        float3 acc = tex2D(src, v_uv).rgb;
+        float tot = 1.0, nearw = 0.0;
+        float r = a.z, ang = 0.0;
+        int n = (int)d.y;
+        for (int i = 0; i < n && r < a.y; ++i) {
+            float2 tc = v_uv + float2(cos(ang), sin(ang)) * (r * c.xy);
+            float zs = tex2D(src_n, tc).a;
+            float3 cs = tex2D(src, tc).rgb;
+            float ks = coc(zs, f);
+            float size_s = abs(ks);
+            if (zs > zc) size_s = min(size_s, size_c * 2.0);
+            float m = smoothstep(r - 0.5, r + 0.5, size_s);
+            acc += lerp(acc / tot, cs, m);
+            tot += 1.0;
+            if (ks < 0.0 && zs < zc) nearw += m;
+            r += a.z / r;
+            ang += 2.39996323;   // the golden angle
+        }
+        out_color = float4(acc / tot, clamp(2.0 * nearw / tot, 0.0, 1.0));
+    } else {
+        float f = focus();
+        float ks = coc(depth_z(v_uv), f);
+        float k = abs(ks);
+        if (d.z > 0.5) {   // B3GFX_DOF_DEBUG=1: the circle, red in front of the focus, green behind, black in focus
+            out_color = float4(0.5 * max(-ks, 0.0) / a.y, 0.5 * max(ks, 0.0) / a.y, 0.0, 1.0);
+        } else {
+            float4 g = tex2D(src, v_uv);
+            out_color = float4(g.rgb, max(smoothstep(0.25, 1.0, k), g.a));
+        }
+    }
+    return out_color;
+}

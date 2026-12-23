@@ -1,0 +1,16 @@
+// L60 WP-4 (B3VITA_GXM_ZOOMBLUR_SPLIT=1): blur_f.cg's mode 1 alone, no branch: one blur pass, H blended 50 % with itself
+// sampled towards the centre (RGB), alpha kept. The same math as blur_f.cg. Paired with fullscreen_v.cg.
+// WP-4 fix: H read at v_uv * a.x (a.x = the mode = 1 exactly: the same float), a dependent read as blur_f's in-branch
+// one, not the varying's prefetched non-dependent read (see blur0_f.cg).
+uniform sampler2D src : TEXUNIT0;
+uniform float4 a;   // x: 1 (the mode)
+uniform float4 b;   // centre xy
+uniform float4 c;   // xy: this pass's zoom towards the centre; z: the RGBAQ gain
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    float2 uv = v_uv * a.xx;
+    float4 h = tex2D(src, uv);
+    float3 z = min(tex2D(src, b.xy + c.xy * (uv - b.xy)).rgb * c.z, float3(1.0, 1.0, 1.0));
+    return float4(0.5 * z + 0.5 * h.rgb, h.a);
+}

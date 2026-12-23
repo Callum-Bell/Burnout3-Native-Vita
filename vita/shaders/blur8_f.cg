@@ -1,0 +1,29 @@
+// L60 WP-4 (B3VITA_GXM_ZOOMBLUR_TAPS=8): blur_f.cg's three mode 1 passes (zooms z1, z2, z3 about one centre, each 50 / 50
+// with H) in one 8-tap pass from pass 0's buffer: tap k (k = 0..7, bit j set: zoom j applied) samples H0 at
+// centre + z1^b0 z2^b1 z3^b2 (uv - centre), x gain^(bits) clamped to 1, all at 1/8; alpha H0's own. The same weights
+// as the chain (2 scenes fewer); no 8-bit rounding between passes and the clamps once a tap, so equivalent to the eye,
+// not byte-exact (B3VITA_GXM_ZOOMBLUR_VERIFY reports the max difference). Paired with fullscreen_v.cg.
+uniform sampler2D src : TEXUNIT0;
+uniform float4 b;    // centre xy
+uniform float4 za;   // taps 1, 2: zoom xy each
+uniform float4 zb;   // taps 3, 4
+uniform float4 zc;   // taps 5, 6
+uniform float4 zd;   // tap 7 (xy)
+uniform float4 ga;   // gains of taps 1-4
+uniform float4 gb;   // gains of taps 5-7 (xyz)
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    float2 d = v_uv - b.xy;
+    float4 h = tex2D(src, v_uv);
+    float3 one = float3(1.0, 1.0, 1.0);
+    float3 s1 = min(tex2D(src, b.xy + za.xy * d).rgb * ga.x, one);
+    float3 s2 = min(tex2D(src, b.xy + za.zw * d).rgb * ga.y, one);
+    float3 s3 = min(tex2D(src, b.xy + zb.xy * d).rgb * ga.z, one);
+    float3 s4 = min(tex2D(src, b.xy + zb.zw * d).rgb * ga.w, one);
+    float3 s5 = min(tex2D(src, b.xy + zc.xy * d).rgb * gb.x, one);
+    float3 s6 = min(tex2D(src, b.xy + zc.zw * d).rgb * gb.y, one);
+    float3 s7 = min(tex2D(src, b.xy + zd.xy * d).rgb * gb.z, one);
+    float3 sum = ((h.rgb + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7));
+    return float4(sum * 0.125, h.a);
+}

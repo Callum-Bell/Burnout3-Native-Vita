@@ -1,0 +1,49 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 21, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "vita-release",
+      "displayName": "PS Vita release eboot (reproducible)",
+      "description": "The official release's settings: native mode (stages RENDER FLOATS VU0A VU0B AUDIO MEM CALLS), -O2, 224 MB heap, PLAY on every launch (plan 9000 / 1), no test card, no heartbeat, no development plans, no PGO, prefix maps and a fixed version stamp (B3VITA_REPRO). Needs the environment variables VITASDK, B3VITA_VERSION and B3VITA_BUILD_DATE; B3VITA_ZLIB_DIR (zlib 1.3.1's sources) unless they are in <build>/ext/zlib-1.3.1.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../build/vita-release",
+      "toolchainFile": "$env{VITASDK}/share/vita.toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "",
+        "B3VITA_NATIVE": { "type": "BOOL", "value": "ON" },
+        "B3NM_STAGES": "RENDER;FLOATS;VU0A;VU0B;AUDIO;MEM;CALLS",
+        "B3VITA_RENDER": "1",
+        "B3VITA_OPT": "-O2",
+        "B3VITA_HEAP_MB": "224",
+        "B3VITA_PS2_FLOAT": "1",
+        "B3VITA_SHORT_ENUMS": "0",
+        "B3VITA_PLAN": "race",
+        "B3VITA_PLAN_START": "9000",
+        "B3VITA_PLAN_COUNT": "1",
+        "B3VITA_CARD": { "type": "FILEPATH", "value": "" },
+        "B3VITA_BEAT": "",
+        "B3VITA_DUMP_AT": "",
+        "B3VITA_PERF_BUILD": "0",
+        "B3VITA_DEV_PLANS": { "type": "BOOL", "value": "OFF" },
+        "B3VITA_RENDER_GENFLAGS": { "type": "BOOL", "value": "OFF" },
+        "B3VITA_RENDER_OPT": "",
+        "B3VITA_AVC_PROBE_BUILD": { "type": "BOOL", "value": "OFF" },
+        "B3VITA_ORDER": { "type": "FILEPATH", "value": "" },
+        "B3VITA_PGO": "off",
+        "B3VITA_TITLEID": "BTRN00001",
+        "B3VITA_SCE_SYS": { "type": "PATH", "value": "" },
+        "B3VITA_ZLIB_DIR": { "type": "PATH", "value": "$env{B3VITA_ZLIB_DIR}" },
+        "B3VITA_REPRO": { "type": "BOOL", "value": "ON" },
+        "B3VITA_VERSION": "$env{B3VITA_VERSION}",
+        "B3VITA_BUILD_DATE": "$env{B3VITA_BUILD_DATE}"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "vita-release",
+      "configurePreset": "vita-release"
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+// BLUR-4 (B3VITA_GXM_ZOOMBLUR_ONE=1): the whole zoom blur chain (blur_f.cg's pass 0 and its three mode 1 passes) as ONE
+// pass straight from the stored 3D into the blur buffer: alpha = the radial mask at this texel (CB3RadialBlur::SetAlpha,
+// 1 for the directional blur), RGB = the 8 taps of blur8_f.cg taken from the 3D itself (tap k: centre + z1^b0 z2^b1 z3^b2
+// (uv - centre), x gain^(1 + bits) clamped to 1 = pass 0's gain then the passes', all at 1/8). The chain's weights; the
+// 3D is read bilinear at each tap where the chain reads pass 0's buffer (itself bilinear samples of the 3D), so equivalent
+// to the eye, not byte-exact (B3VITA_GXM_ZOOMBLUR_VERIFY reports the difference). Paired with fullscreen_v.cg.
+uniform sampler2D src : TEXUNIT0;    // the stored 3D (bilinear)
+uniform sampler2D mask : TEXUNIT1;   // the radial blur mask (CLAMP as the PS2), white for the directional blur
+uniform float4 a;    // x: 1 = the radial mask, w: 1 = flip (the mask mirrored above the centre)
+uniform float4 b;    // centre xy (fractions of the view, y down), radius xy
+uniform float4 za;   // taps 1, 2: zoom xy each
+uniform float4 zb;   // taps 3, 4
+uniform float4 zc;   // taps 5, 6
+uniform float4 zd;   // tap 7 (xy), z: tap 0's gain
+uniform float4 ga;   // gains of taps 1-4
+uniform float4 gb;   // gains of taps 5-7 (xyz)
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    float2 d = v_uv - b.xy;
+    float m = 1.0;
+    if (a.x > 0.5) {
+        float vv = d.y > 0.0 ? d.y / b.w : (a.w > 0.5 ? -d.y / b.w : 0.0);
+        m = tex2D(mask, float2(abs(d.x) / b.z, vv)).a;
+    }
+    float3 one = float3(1.0, 1.0, 1.0);
+    float3 s0 = min(tex2D(src, v_uv).rgb * zd.z, one);
+    float3 s1 = min(tex2D(src, b.xy + za.xy * d).rgb * ga.x, one);
+    float3 s2 = min(tex2D(src, b.xy + za.zw * d).rgb * ga.y, one);
+    float3 s3 = min(tex2D(src, b.xy + zb.xy * d).rgb * ga.z, one);
+    float3 s4 = min(tex2D(src, b.xy + zb.zw * d).rgb * ga.w, one);
+    float3 s5 = min(tex2D(src, b.xy + zc.xy * d).rgb * gb.x, one);
+    float3 s6 = min(tex2D(src, b.xy + zc.zw * d).rgb * gb.y, one);
+    float3 s7 = min(tex2D(src, b.xy + zd.xy * d).rgb * gb.z, one);
+    float3 sum = ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7));
+    return float4(sum * 0.125, m);
+}

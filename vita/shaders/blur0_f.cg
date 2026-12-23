@@ -1,0 +1,23 @@
+// L60 WP-4 (B3VITA_GXM_ZOOMBLUR_SPLIT=1): blur_f.cg's mode 0 alone, no branch on a uniform mode. The frame copied into
+// H (x the RGBAQ gain, clamped), H's alpha = the radial blur mask (or 1). Paired with fullscreen_v.cg.
+// WP-4 fix (S208: the split differed from blur_f, 91k bytes, max 108-145): blur_f reads src inside a branch, i.e. as a
+// dependent read from a coordinate computed in the shader; this program read it straight from the varying, a
+// non-dependent read the hardware prefetches by another path. The coordinate is now v_uv + a.x (a.x = the mode = 0
+// exactly: the same float), so the read is dependent as blur_f's; the mask is sampled only when c.w says so (blur_f's
+// `m = 1.0` otherwise, no reliance on the 1x1 white texture). The math is blur_f's.
+uniform sampler2D src : TEXUNIT0;
+uniform sampler2D mask : TEXUNIT1;
+uniform float4 a;   // x: 0 (the mode), w: 1 = flip
+uniform float4 b;   // centre xy (fractions of the view, y down), radius xy
+uniform float4 c;   // z: the RGBAQ gain (136/128 radial, 1 directional); w: 1 = mask
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    float2 uv = v_uv + a.xx;
+    float2 d = uv - b.xy;
+    float vv = d.y > 0.0 ? d.y / b.w : (a.w > 0.5 ? -d.y / b.w : 0.0);
+    float m = 1.0;
+    if (c.w > 0.5)
+        m = tex2D(mask, float2(abs(d.x) / b.z, vv)).a;
+    return float4(min(tex2D(src, uv).rgb * c.z, float3(1.0, 1.0, 1.0)), m);
+}

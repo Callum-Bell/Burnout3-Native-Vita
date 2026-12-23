@@ -1,0 +1,11 @@
+// L60 WP-4 (B3VITA_GXM_ZOOMBLUR_SPLIT=1, without _FOLD): blur_f.cg's mode 2 alone, no branch: the composite, H x colour
+// (clamped), alpha = H's alpha x the amount (blended SRC_ALPHA / ONE_MINUS_SRC_ALPHA on RGB). Paired with fullscreen_v.cg.
+// WP-4 fix: H read at v_uv * (a.x - 1) (a.x = the mode = 2: exactly 1), a dependent read as blur_f's (see blur0_f.cg).
+uniform sampler2D src : TEXUNIT0;
+uniform float4 a;   // x: 2 (the mode), y: amount, z: colour
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    float4 h = tex2D(src, v_uv * (a.xx - 1.0));
+    return float4(min(h.rgb * a.z, float3(1.0, 1.0, 1.0)), h.a * a.y);
+}

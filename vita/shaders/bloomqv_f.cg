@@ -1,0 +1,9 @@
+// FX-1 bloom fast chain, Q: CB3Bloom::SecondDownsample: the mean of A over the Q texel x 135/128, clamped. Paired with
+// bloomqv_v.cg.
+uniform sampler2D src : TEXUNIT0;   // A (bilinear)
+
+float4 main(float2 t0 : TEXCOORD0, float2 t1 : TEXCOORD1, float2 t2 : TEXCOORD2, float2 t3 : TEXCOORD3) : COLOR
+{
+    float3 s = (tex2D(src, t0).rgb + tex2D(src, t1).rgb) + (tex2D(src, t2).rgb + tex2D(src, t3).rgb);
+    return float4(min(s * 0.25 * (135.0 / 128.0), float3(1.0, 1.0, 1.0)), 1.0);
+}

@@ -1,0 +1,12 @@
+// fullscreen.vert for the Vita (SceShaccCg, vertex profile). One triangle covering the target (NDC +y up; texture
+// origin top-left). GXM has no vertex index: `corner` is the GLSL p, supplied by the backend as a 3-vertex buffer
+// (0, 0), (2, 0), (0, 2) (exactly the GLSL triangle for gl_VertexIndex 0, 1, 2). A 4-vertex strip (0, 0), (1, 0),
+// (0, 1), (1, 1) covers the same pixels with the same interpolated values.
+void main(float2 corner : POSITION,
+          out float4 o_pos : POSITION,
+          out float2 v_uv : TEXCOORD0)
+{
+    float2 p = corner;
+    v_uv = p;
+    o_pos = float4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+}

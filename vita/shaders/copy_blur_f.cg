@@ -1,0 +1,16 @@
+// L60 WP-4 (B3VITA_GXM_ZOOMBLUR_FOLD=1): the 3D's copy (copy_f: the scene texture x 1) and the zoom blur's composite
+// (blur_f.cg mode 2, blended SRC_ALPHA / ONE_MINUS_SRC_ALPHA on RGB, alpha kept) in one full-screen pass with no blend:
+// RGB = lerp(copy, min(blur x colour, 1), blur.a x amount), alpha = the copy's. One 960x544 blended pass fewer; within
+// 1 LSB of the hardware blend (B3VITA_GXM_ZOOMBLUR_VERIFY measures it). Paired with fullscreen_v.cg.
+uniform sampler2D scene : TEXUNIT0;   // the stored 3D (its own filter, as copy_f)
+uniform sampler2D blur : TEXUNIT1;    // the blur chain's last buffer (bilinear)
+uniform float4 a;   // y: amount, z: colour
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    float4 s = tex2D(scene, v_uv);
+    float4 h = tex2D(blur, v_uv);
+    float3 z = min(h.rgb * a.z, float3(1.0, 1.0, 1.0));
+    float t = h.a * a.y;
+    return float4(z * t + s.rgb * (1.0 - t), s.a);
+}

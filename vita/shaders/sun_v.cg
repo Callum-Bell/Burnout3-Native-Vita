@@ -1,0 +1,24 @@
+// sun.vert for the Vita (SceShaccCg, vertex profile). Sun corona and lens flare sprites (water1): 6 vertices per sprite,
+// the sprite's rectangle, uvs and colour from uniform arrays (positions already in NDC, +y up).
+// GXM has no vertex index: the GLSL's corner[gl_VertexIndex % 6] and gl_VertexIndex / 6 come from a static vertex buffer
+// the backend supplies, 6 vertices per sprite (13 sprites, 78 vertices), each (corner.x, corner.y, sprite):
+//   corner = (0,0) (1,0) (0,1) (1,0) (1,1) (0,1) in that order, sprite = 0.0, 1.0, ... 12.0; drawn as a triangle list of
+//   6 n vertices from vertex 0 (as SDL_DrawGPUPrimitives(6 n)).
+uniform float4 rect[13];   // NDC x0, y0, x1, y1
+uniform float4 uv[13];     // u0, v0, u1, v1
+uniform float4 rgb[13];    // vertex colour, GS bytes / 255
+
+void main(float2 corner : POSITION,
+          float sprite,
+          out float4 o_pos : POSITION,
+          out float2 v_uv : TEXCOORD0,
+          out float3 v_rgb : TEXCOORD1)
+{
+    int s = (int)(sprite + 0.5);
+    float2 t = corner;
+    float4 r = rect[s];
+    float4 q = uv[s];
+    o_pos = float4(lerp(r.x, r.z, t.x), lerp(r.y, r.w, t.y), 0.0, 1.0);
+    v_uv = float2(lerp(q.x, q.z, t.x), lerp(q.y, q.w, t.y));
+    v_rgb = rgb[s].rgb;
+}

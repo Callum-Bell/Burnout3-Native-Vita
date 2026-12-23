@@ -1,0 +1,26 @@
+// FX-1 (B3VITA_GXM_ZOOMBLUR_VARY=1): blur8m_f.cg's 8 tap coordinates as varyings. Tap k samples centre + z_k (uv - centre),
+// affine in the screen position, so the vertex shader computes it at the 3 corners and the GPU interpolates it exactly: the
+// fragment shader's reads become non-dependent (the SGX prefetches them), the same samples. Paired with blur8v_f.cg.
+uniform float4 b;    // centre xy (fractions of the view, y down)
+uniform float4 za;   // taps 1, 2: zoom xy each
+uniform float4 zb;   // taps 3, 4
+uniform float4 zc;   // taps 5, 6
+uniform float4 zd;   // tap 7 (xy)
+void main(float2 corner : POSITION,
+          out float4 o_pos : POSITION,
+          out float2 v_uv : TEXCOORD0,
+          out float2 t1 : TEXCOORD1, out float2 t2 : TEXCOORD2, out float2 t3 : TEXCOORD3, out float2 t4 : TEXCOORD4,
+          out float2 t5 : TEXCOORD5, out float2 t6 : TEXCOORD6, out float2 t7 : TEXCOORD7)
+{
+    float2 p = corner;
+    v_uv = p;
+    float2 d = p - b.xy;
+    t1 = b.xy + za.xy * d;
+    t2 = b.xy + za.zw * d;
+    t3 = b.xy + zb.xy * d;
+    t4 = b.xy + zb.zw * d;
+    t5 = b.xy + zc.xy * d;
+    t6 = b.xy + zc.zw * d;
+    t7 = b.xy + zd.xy * d;
+    o_pos = float4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+}

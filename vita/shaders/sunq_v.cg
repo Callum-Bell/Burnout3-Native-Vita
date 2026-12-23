@@ -1,0 +1,14 @@
+// FX-1 sun corona / lens flare (B3VITA_GXM_SUN): one quad per sprite with its own vertices (NDC position, uv, colour),
+// built on the CPU from FrameParams::sun_sprites (the PC's sun.vert reads the same values from uniform arrays). z = 0: the
+// reverse-Z far plane, where the sky lies (the occlusion query's box uses the same program). Paired with sunq_f.cg.
+void main(float2 pos,
+          float2 tuv,
+          float3 col,
+          out float4 o_pos : POSITION,
+          out float2 v_uv : TEXCOORD0,
+          out float3 v_rgb : TEXCOORD1)
+{
+    o_pos = float4(pos, 0.0, 1.0);
+    v_uv = tuv;
+    v_rgb = col;
+}

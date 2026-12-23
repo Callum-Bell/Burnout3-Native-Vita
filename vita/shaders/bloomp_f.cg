@@ -1,0 +1,29 @@
+// FX-1 bloom, P (B3VITA_GXM_BLOOM): CB3Bloom::Blur 0x264E60 + Blend 0x264C30 in one pass. Blur's four in-place passes on
+// Q (each Q + (min(1, Q(p + d) x 138/128) - Q) x 84/128, d = +1.5 / -1.5 texels on x, then on y; the GS's bilinear tap at
+// 1.5 texels is the mean of texels 1 and 2) compose, without the per-pass clamp, to a separable 5-tap kernel per axis:
+// texel 0: a^2 + b^2 / 2, texels +-1: ab / 2 + b^2 / 4, texels +-2: ab / 2 (a = 44/128, b = 84/128 x 138/128). Texels 1 and
+// 2 are taken as one bilinear tap at 1 + w2 / (w1 + w2): 3 taps an axis, 9 in all (sum 1.105^2, as the passes').
+// Blend: P = min(1, w x blur(Q) + kn x P) over the renders since the last update (the kept picture's feedback); reset: P =
+// blur(Q); freeze: P kept. Paired with fullscreen_v.cg; no blend.
+uniform sampler2D q : TEXUNIT0;    // Q (bilinear, clamped)
+uniform sampler2D p : TEXUNIT1;    // the kept P (the same size)
+uniform float4 b;   // x: w, y: kn, z: 1 = reset, w: 1 = freeze
+uniform float4 c;   // xy: one Q texel (uv)
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    const float w0 = 0.368456;   // a^2 + b^2 / 2
+    const float w1 = 0.368356;   // (ab / 2 + b^2 / 4) + ab / 2
+    const float o1 = 1.330130;   // 1 + (ab / 2) / w1
+    float2 dx = float2(o1 * c.x, 0.0), dy = float2(0.0, o1 * c.y);
+    float3 r0 = w0 * tex2D(q, v_uv).rgb + w1 * (tex2D(q, v_uv + dx).rgb + tex2D(q, v_uv - dx).rgb);
+    float3 rp = w0 * tex2D(q, v_uv + dy).rgb + w1 * (tex2D(q, v_uv + dy + dx).rgb + tex2D(q, v_uv + dy - dx).rgb);
+    float3 rm = w0 * tex2D(q, v_uv - dy).rgb + w1 * (tex2D(q, v_uv - dy + dx).rgb + tex2D(q, v_uv - dy - dx).rgb);
+    float3 bq = min(w0 * r0 + w1 * (rp + rm), float3(1.0, 1.0, 1.0));
+    float3 old = tex2D(p, v_uv).rgb;
+    float3 r;
+    if (b.w > 0.5) r = old;
+    else if (b.z > 0.5) r = bq;
+    else r = min(b.x * bq + b.y * old, float3(1.0, 1.0, 1.0));
+    return float4(r, 1.0);
+}

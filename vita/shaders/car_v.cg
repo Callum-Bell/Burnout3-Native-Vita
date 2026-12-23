@@ -1,0 +1,262 @@
+// car.vert for the Vita (SceShaccCg, vertex profile). The per-vertex math of the car VU1 program 0x46BB80
+// (docs/car-shading.md §4-5; C++ model src/b3asset/carshade.cpp). Colours leave in GS units (0x80 = 1.0). Damage
+// deformation (§4.1): the program's zone blend. Paired with car_f.cg.
+//
+// Matrices: the 16 floats are uploaded as given (column-major C, as for SDL); Cg's default row-major float4x4 then
+// holds the transpose of the GLSL matrix, so GLSL `M * v` is written mul(v, M) and GLSL `mat3(M) * n` is
+// mul(float4(n, 0.0), M).xyz. zone[8] likewise (8 x 16 floats, as given). Sums and scalings of matrices commute with
+// the transpose, so the zone blend Z keeps the same convention.
+//
+// Vertex inputs (b3gfx::Vertex): pos F32x3 (part space), normal F32x3 (part space, not normalised), uv F32x2,
+// rgba U8x4 normalised (unused here, as in the GLSL), extra U16x2 NOT normalised (the two deformation influences,
+// weight << 8 | zone << 2, arriving as the floats 0..65535). The GLSL's uint arithmetic on them is done in exact float.
+
+// carub (b3gfx_gxm.cpp, B3VITA_GXM_CARUB=1): CV_CAR_UB defined: what is the same for every part of one car (the camera, the
+// car's SH matrix and view direction) in uniform buffer 0, written once a car; the default uniform buffer holds the part's
+// own values, with the part's k in part_k.x instead of view_dir.w; the same arithmetic
+// RCPU-1 CARBLK (b3gfx_gxm_carblk.inc, B3VITA_GXM_CARBLK=1): CV_BLK defined (with any of the forms below but CV_PAL /
+// CV_CAR_UB): what one car's parts share (view_proj, sh, eye, zone[8], vfog) in uniform buffer 0 (CBLK), written once a
+// car; the default uniform buffer holds the part's own (model, light, view_dir, base, full, deform). The same declarations,
+// names and expressions: only where the values are read from
+#ifdef CV_BLK
+#define CBLK : BUFFER[0]
+#else
+#define CBLK
+#endif
+// WP-I (b3gfx_gxm_carpal.inc, B3VITA_GXM_CARPAL): CV_PAL defined: several unblended parts of one car with the same program,
+// textures and fragment uniforms in one draw. Each vertex carries its part's slot (the vertex copy's rgba byte 0, read as
+// the U8 input `part`); the part's own values (model, light, sh k, base, full) come from the slot's entry of the arrays,
+// everything else as before; the same expressions, so each vertex does its own part's arithmetic
+#if defined(CV_PAL)
+#define PAL_N 16
+uniform float4x4 view_proj;
+uniform float4x4 pal_model[PAL_N];
+uniform float4x4 pal_light[PAL_N];
+uniform float4x4 sh;
+uniform float4 eye;
+uniform float4 view_dir;    // xyz as before (w unused: the slot's pal_k.x)
+uniform float4 pal_base[PAL_N];
+uniform float4 pal_full[PAL_N];
+uniform float4 pal_k[PAL_N];
+#define CAR_SH_K pal_k[ps].x
+#elif defined(CV_CAR_UB)
+uniform float4x4 view_proj : BUFFER[0];
+uniform float4x4 sh : BUFFER[0];
+uniform float4 eye : BUFFER[0];
+uniform float4 view_dir : BUFFER[0];
+uniform float4x4 model;
+uniform float4x4 light;
+uniform float4 part_k;
+#define CAR_SH_K part_k.x
+#else   // (the declarations as before, in their old order)
+uniform float4x4 view_proj CBLK;
+uniform float4x4 model;     // part -> world
+uniform float4x4 light;     // normal -> the axes of the SH matrix (the body's rotation for panels)
+uniform float4x4 sh CBLK;        // R&H irradiance matrix of the car's SH coefficients, world axes
+uniform float4 eye CBLK;         // camera position
+uniform float4 view_dir;    // xyz: normalise(car - camera); w: k of the part-space SH matrix
+#define CAR_SH_K view_dir.w
+#endif
+#ifndef CV_PAL
+uniform float4 base;        // VU1 1010 (GS units)
+uniform float4 full;        // VU1 1011
+#endif
+// S84 A4 (b3gfx_gxm.cpp B3VITA_GPU_CARVV): CV_NODEFORM defined: a part drawn without deformation (deform.x <= 0: the
+// zone branch is never taken), compiled without it and without zone[8]; CV_NOENH defined: paired only with car_f.cg's
+// variants without the enhanced gloss (CF_ENH 0), which never read v_nrm / v_view: they are locals, not outputs
+#ifndef CV_NODEFORM
+uniform float4x4 zone[8] CBLK;   // RenderDeformedObject's zone matrices (part space; VU1 974 + 4 k)
+uniform float4 deform;      // x: zone count (0 = RenderObject, no deformation)
+#endif
+// GPU-16 (b3gfx_gxm_gpu16.inc, B3VITA_GPU_CARVENV): CV_VENV defined: the env pass's sky coordinates per vertex, as the
+// PS2's VU1 computes its env-map UVs per vertex (the GS interpolates them): the reflected ray's azimuth u in two forms
+// (u in [0, 1) and in (-0.5, 0.5]) with the ray's x (the fragment takes the form continuous over the triangle: x > 0 the
+// second, else the first; both equal mod 1 where the choice changes, and the sky repeats in U), the dome row v (car_f.cg's
+// env_sky expressions), the sun term dot(ray, to_sun) (to_sun in deform.yzw) and, with the gloss (no CV_NOENH), the ray's
+// height, |n . view| and the horizon point's row and sun term. Paired only with car_f.cg's CF_VENV variants.
+#if defined(CV_VENV) && defined(CV_NODEFORM)
+uniform float4 deform;      // GPU-16: yzw = to_sun (x unused here)
+#endif
+
+float b3_trunc(float x) { return x < 0.0 ? -floor(-x) : floor(x); }
+
+#ifdef CV_VENV
+// GPU-16: car_f.cg's env_sky dome row for a unit ray of height y and horizontal length hor (its non-CF_FAST expressions)
+float venv_row(float y, float hor)
+{
+    float t = abs(y) / max(hor, 1e-6);
+    float e = abs(t - 1.0) < 1e-4 ? 0.5 : (sqrt(1.0 + t * t - t) - 1.0) / (t - 1.0);
+    e = clamp(e, 0.0, 1.0);
+    float h = 2.0 * e - e * e;
+    float v = y >= 0.0 ? 0.765625 - 0.75 * h : 0.765625 + 0.25 * h;
+    return clamp(v, 0.5 / 32.0, 1.0 - 0.5 / 32.0);
+}
+#endif
+
+#ifdef CV_VFOG
+// WP-B O6 (b3gfx_gxm.cpp B3VITA_GPU_VFOG, the 60 FPS mode): VFOG defined: the fog factor computed here per vertex and
+// interpolated (the fragment variant reads v_w as the factor): fog_amount's expressions (mesh_f.cg) with the same near
+// cut (w <= 0 or z >= 65535: 0) and far mapping, the index unrounded and no 1/128 steps (equivalent to the eye)
+uniform float4 vfog CBLK;   // z_scale, z_shift, fog_max, fog_sky (as car_f.cg's fog)
+float vfog_amount(float w)
+{
+    if (w <= 0.0) return 0.0;
+    float z = vfog.y + vfog.x / w;
+    if (z >= 65535.0) return 0.0;
+    float i = max(z, 0.0) * (1.0 / 256.0);
+    float v;
+    if (i < 1.0) v = vfog.w;
+    else if (i < 12.0) v = vfog.z;
+    else {
+        float t = (1.4 / (0.4 + (i - 12.0) / 243.0) - 1.0) / 2.5;
+        t = t < 0.75 ? t * t * 1.3333334 : 1.0 - 4.0 * (1.0 - t) * (1.0 - t);
+        v = t * vfog.z;
+    }
+    return clamp(v, 0.0, 255.0 / 128.0);
+}
+#endif
+
+// FTOI0 (truncation), then the low 8 bits: the program does not clamp, the GIF RGBAQ fields keep 8 bits.
+// float(int(clamp(x, ...)) & 0xFF) in exact float arithmetic (two's complement & 0xFF = the non-negative mod 256).
+float gs_byte(float x)
+{
+    float t = b3_trunc(clamp(x, -2147483648.0, 2147483520.0));
+    return t - 256.0 * floor(t / 256.0);
+}
+
+#ifndef CV_NODEFORM
+// A zone matrix's share: the program reads the matrix at (974 + u) mod 1024 and scales it by u / 65535; addresses
+// outside the header's zones are taken as zero.
+float4x4 zone_share(float u)
+{
+    float t = 974.0 + u;
+    float k = (t - 1024.0 * floor(t / 1024.0)) - 974.0;    // int((974u + u) & 1023u) - 974
+    float k4 = floor(k / 4.0);
+    if (k < 0.0 || k - 4.0 * k4 != 0.0 || k4 >= b3_trunc(deform.x)) {
+        float4 z4 = float4(0.0, 0.0, 0.0, 0.0);
+        return float4x4(z4, z4, z4, z4);
+    }
+    return zone[(int)k4] * (u / 65535.0);
+}
+#endif
+
+void main(float3 pos,
+          float3 normal,
+          float2 uv,
+#ifdef CV_PAL
+          float part,                        // WP-I: the part's slot (U8, not normalised)
+#else
+          float4 rgba,
+#endif
+          float2 extra,
+          out float4 o_pos : POSITION,
+          out float2 v_uv : TEXCOORD0,
+          out float4 v_colour : TEXCOORD1,   // RGBA bytes as the GS keeps them (0..255: not a COLOR semantic)
+#if defined(CV_VENV) && defined(CV_SKYND) && defined(CV_NOENH)   // GPU-18 SHCUT SKYND: each sky coordinate its own float2 (car_f.cg CF_SKYND)
+          out float2 v_s0 : TEXCOORD2,       //   (u [0, 1), the dome row)
+          out float2 v_s1 : TEXCOORD3,       //   (u (-0.5, 0.5], the dome row)
+          out float4 v_ws4 : TEXCOORD4)      //   v_ws, the ray's x
+#elif defined(CV_VENV) && defined(CV_SKYND)
+          out float2 v_s0 : TEXCOORD2,
+          out float2 v_s1 : TEXCOORD3,
+          out float4 v_ws4 : TEXCOORD4,
+          out float2 v_h0 : TEXCOORD5,       //   (u [0, 1), the horizon point's row)
+          out float2 v_h1 : TEXCOORD6,       //   (u (-0.5, 0.5], the horizon point's row)
+          out float2 v_gl2 : TEXCOORD7)      //   v_gl.xy
+#elif defined(CV_VENV) && defined(CV_NOENH)
+          out float4 v_env : TEXCOORD2,      // GPU-16: u [0, 1), u (-0.5, 0.5], the dome row, the ray's x
+          out float3 v_ws : TEXCOORD3)       //   w (or the VFOG factor), the sun term, 0
+#elif defined(CV_VENV)
+          out float4 v_env : TEXCOORD2,
+          out float3 v_ws : TEXCOORD3,       //   w (or the VFOG factor), the sun term, the horizon point's sun term
+          out float3 v_gl : TEXCOORD4)       //   the ray's height, |n . view|, the horizon point's dome row
+#else
+          out float3 v_refl : TEXCOORD2,     // reflected eye ray, world
+#endif
+#if !defined(CV_VENV) && !defined(CV_NOENH)
+          out float v_w : TEXCOORD3,
+          out float3 v_nrm : TEXCOORD4,      // world normal (not normalised)
+          out float3 v_view : TEXCOORD5)     // world eye -> point
+#elif !defined(CV_VENV)
+          out float v_w : TEXCOORD3)
+#endif
+{
+#if defined(CV_NOENH) || defined(CV_VENV)
+    float3 v_nrm, v_view;
+#endif
+#ifdef CV_VENV
+    float3 v_refl;
+    float v_w;
+#endif
+#ifdef CV_SKYND   // GPU-18: CV_VENV's outputs as locals, written out as float2 pairs at the end
+    float4 v_env;
+    float3 v_ws;
+#ifndef CV_NOENH
+    float3 v_gl;
+#endif
+#endif
+#ifdef CV_PAL
+    const int ps = (int)part;
+    float4x4 model = pal_model[ps];
+    float4x4 light = pal_light[ps];
+    float4 base = pal_base[ps];
+    float4 full = pal_full[ps];
+#endif
+    float3 p0 = pos, nrm = normal;
+#ifndef CV_NODEFORM
+    if (deform.x > 0.0) {
+        // blended rows = a Za + b Zb + (1 - a - b) I, the identity in the 3x3 only; n' = n rows3x3, not renormalised
+        float4x4 Z = zone_share(extra.x) + zone_share(extra.y);
+        float rest = 1.0 - extra.x / 65535.0 - extra.y / 65535.0;
+        p0 = mul(float4(pos, 1.0), Z).xyz + rest * pos;
+        nrm = mul(float4(normal, 0.0), Z).xyz + rest * normal;
+    }
+#endif
+    float4 wpos = mul(float4(p0, 1.0), model);
+    float4 cp = mul(wpos, view_proj);
+    o_pos = cp;
+    v_w = cp.w;
+#ifdef CV_VFOG
+    v_w = vfog_amount(cp.w);   // WP-B O6: the fog factor itself (car_f.cg CF_VFOG)
+#endif
+    v_uv = uv;
+    // E(n) = (n,1) M (n,1)^T with the VU0's part-space matrix = the world one + k diag(1,1,1,-1)
+    float4 nl = float4(mul(float4(nrm, 0.0), light).xyz, 1.0);
+    float E = dot(nl, mul(nl, sh)) + CAR_SH_K * (dot(nrm, nrm) - 1.0);
+    // Fresnel-like alpha: f = |n . V| with V the camera-to-car direction (one per part), F = 2f - f^2
+    float3 n = mul(float4(nrm, 0.0), model).xyz;
+    float f = abs(dot(n, view_dir.xyz));
+    float F = 2.0 * f - f * f;
+    float3 rgb = base.rgb + E * (full.rgb - base.rgb);
+    float a = max(0.0, full.a) - F * (full.a - base.a);
+    v_colour = float4(gs_byte(rgb.r), gs_byte(rgb.g), gs_byte(rgb.b), gs_byte(a));
+    // Env pass: d = p - eye, r = d - 2 (n.d) n (raw n)
+    float3 d = wpos.xyz - eye.xyz;
+    v_refl = d - 2.0 * dot(n, d) * n;
+    v_nrm = n;
+    v_view = d;
+#ifdef CV_VENV
+    {   // GPU-16: the env pass's sky coordinates per vertex (the expressions car_f.cg's env_sky uses per pixel)
+        float3 dn = normalize(v_refl);
+        float u = atan2(dn.z, dn.x) * 0.15915494;
+        v_env = float4(u < 0.0 ? u + 1.0 : u, u, venv_row(dn.y, length(dn.xz)), dn.x);
+#ifdef CV_NOENH
+        v_ws = float3(v_w, dot(dn, deform.yzw), 0.0);
+#else
+        float3 hd = normalize(float3(dn.x, 0.05, dn.z));   // env_sharp's horizon point (the same azimuth)
+        v_ws = float3(v_w, dot(dn, deform.yzw), dot(hd, deform.yzw));
+        v_gl = float3(dn.y, clamp(abs(dot(normalize(n), normalize(d))), 0.0, 1.0), venv_row(hd.y, length(hd.xz)));
+#endif
+    }
+#endif
+#ifdef CV_SKYND
+    v_s0 = v_env.xz;
+    v_s1 = v_env.yz;
+    v_ws4 = float4(v_ws, v_env.w);
+#ifndef CV_NOENH
+    v_h0 = float2(v_env.x, v_gl.z);
+    v_h1 = float2(v_env.y, v_gl.z);
+    v_gl2 = v_gl.xy;
+#endif
+#endif
+}

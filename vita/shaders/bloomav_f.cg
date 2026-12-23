@@ -1,0 +1,17 @@
+// FX-1 bloom fast chain, A: CB3Bloom::FirstDownsample at the Vita's own 2 x 2 pixels: the bright part of each pixel
+// (min((v - c) k1, 1), at least 0; point taps), their mean x k3 then x k2, each step clamped (the PS2's H, here over a
+// 2 x 2 of 960 x 544 pixels where the PS2's covers 2 x 2 of 640 x 448). Paired with bloomav_v.cg.
+uniform sampler2D src : TEXUNIT0;   // the stored 3D (point)
+uniform float4 b;   // c, k1, k2, k3 (k / 128)
+
+float3 bright(float3 v)
+{
+    return min(max(v - b.x, float3(0.0, 0.0, 0.0)) * b.y, float3(1.0, 1.0, 1.0));
+}
+
+float4 main(float2 t0 : TEXCOORD0, float2 t1 : TEXCOORD1, float2 t2 : TEXCOORD2, float2 t3 : TEXCOORD3) : COLOR
+{
+    float3 s = (bright(tex2D(src, t0).rgb) + bright(tex2D(src, t1).rgb)) + (bright(tex2D(src, t2).rgb) + bright(tex2D(src, t3).rgb));
+    float3 one = float3(1.0, 1.0, 1.0);
+    return float4(min(min(s * 0.25 * b.w, one) * b.z, one), 1.0);
+}

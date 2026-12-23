@@ -1,0 +1,8 @@
+# made by running the build tools from this folder
+__pycache__/
+*.pyc
+/build/
+/release/*.vpk
+/release/*.vpk.part
+/release/build_report.txt
+/gen/

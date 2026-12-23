@@ -1,0 +1,85 @@
+// CRASH60 WP-A POPCORN-GPU (b3gfx_gxm_popgpu.inc, B3NATIVE_POPCORN_GPU=1; NOT exact, owner option): the crash debris
+// sprites (the four CB3PopcornArray, b3asset/popcornshade.h) evaluated here instead of on the CPU. The CPU packs each
+// particle slot that can be live before the next tick once per tick (b3replay sparks.cpp pack_popcorn_gpu_array: four
+// vertices a slot); this program runs the popcorn VU1 program's per-frame math for the frame's `now` and camera, in
+// IEEE float (round to nearest), the same expressions as build_popcorn_fast (sparks.cpp) and its C++ mirror
+// popcorn_gpu_eval (the B3NATIVE_POPCORN_GPU=2 check):
+//   a = ts - now; live iff a < 0 and ts - dead >= 0 (else the quad collapses: no pixel);
+//   p = P - V a + g a^2 (g = (0, g/2, 0, g/2)), p.y = max(p.y, p.w);
+//   depth = (p - eye) . at; culled unless near < depth <= far';
+//   colour = FTOI0((c0 + dc a^2) x (1 + fade depth)) & 0xFF per channel (the GS takes the low 8 bits);
+//   half extent h = size x sqrt(|depth|) (x the effects level's debris scale); corner = p + (cx right + cy up) h;
+//   ST from the slot's parity ((0,0)-(1,1) or mirrored: the PS2 alternates by the game camera's sprite order).
+// Outputs as mesh_v.cg's untrimmed track path (v_color = GS bytes / 128), so the mesh_f.cg variant the CPU-built sprites
+// use (model 1, textured, no fog: post-fog) draws them with the same fragment math.
+//
+// Vertex inputs (b3gfx::Vertex bytes, attributes set by b3gfx_gxm.cpp vertex_program): pos F32x3 @0 = P.xyz,
+// normal F32x3 @12 = V.xyz, uv F32x2 @24 = (ts, P.w), vw F32 @32 = V.w (the rgba bytes as a float), extra U16x2 @36 =
+// (corner 0..3, ST parity 0 / 1).
+
+uniform float4x4 view_proj;
+uniform float4 pc_t;      // now, dead (now - L), g/2, size x the debris scale
+uniform float4 pc_c0;     // colour at age 0 (GS units)
+uniform float4 pc_dc;     // (c1 - c0) / L^2
+uniform float4 pc_fade;   // (fade row - 1) / far'
+uniform float4 pc_eye;    // the displayed camera's position, w: its near
+uniform float4 pc_at;     // its at row, w: far' = min(zfar, params +0x44)
+uniform float4 pc_sr;     // screen right (-row 0)
+uniform float4 pc_up;     // up (row 1)
+
+float b3_trunc(float x) { return x < 0.0 ? -floor(-x) : floor(x); }
+// FTOI0 (saturating), low 8 bits (mesh_v.cg alpha_byte)
+float gs_byte(float a)
+{
+    if (!(a > -2147483648.0)) return 0.0;
+    if (a >= 2147483520.0) return 255.0;
+    float t = b3_trunc(a);
+    return t - 256.0 * floor(t / 256.0);
+}
+
+void main(float3 pos,
+          float3 normal,
+          float2 uv,
+          float vw,
+          float2 extra,
+          out float4 o_pos : POSITION,
+          out float2 v_uv : TEXCOORD0,
+          out float4 v_color : TEXCOORD1,
+          out float3 v_normal : TEXCOORD2,
+          out float v_w : TEXCOORD3,
+          out float2 v_line : TEXCOORD4)
+{
+    v_normal = float3(0.0, 1.0, 0.0);
+    v_line = float2(0.0, 0.0);
+    float ts = uv.x;
+    float a = ts - pc_t.x;
+    float d = ts - pc_t.y;
+    float sq = a * a;
+    float4 p = float4(pos, uv.y) - float4(normal, vw) * a + float4(0.0, pc_t.z, 0.0, pc_t.z) * sq;
+    p.y = max(p.y, p.w);
+    float3 dv = p.xyz - pc_eye.xyz;
+    float depth = dot(dv, pc_at.xyz);
+    bool live = a < 0.0 && d >= 0.0 && depth > pc_eye.w && depth <= pc_at.w;
+    if (!live) {   // a zero-area quad outside the clip volume: no pixel
+        o_pos = float4(2.0, 2.0, 2.0, 1.0);
+        v_uv = float2(0.0, 0.0);
+        v_color = float4(0.0, 0.0, 0.0, 0.0);
+        v_w = 1.0;
+        return;
+    }
+    float4 col = pc_c0 + pc_dc * sq;
+    float4 f = float4(1.0, 1.0, 1.0, 1.0) + pc_fade * depth;
+    float4 v = col * f;
+    v_color = float4(gs_byte(v.x), gs_byte(v.y), gs_byte(v.z), gs_byte(v.w)) * (1.0 / 128.0);
+    float h = pc_t.w * sqrt(abs(depth));
+    float k = extra.x;                       // 0 TL, 1 TR, 2 BL, 3 BR
+    float cx = (k == 1.0 || k == 3.0) ? 1.0 : -1.0;
+    float cy = k < 1.5 ? 1.0 : -1.0;
+    float3 w = p.xyz + (pc_sr.xyz * cx + pc_up.xyz * cy) * h;
+    float s0 = extra.y > 0.5 ? 1.0 : 0.0;    // corner 0's ST (the parity), corner 1's the other
+    float s1 = 1.0 - s0;
+    v_uv = float2(cx > 0.0 ? s1 : s0, cy > 0.0 ? s0 : s1);
+    float4 cp = mul(float4(w, 1.0), view_proj);
+    o_pos = cp;
+    v_w = cp.w;
+}

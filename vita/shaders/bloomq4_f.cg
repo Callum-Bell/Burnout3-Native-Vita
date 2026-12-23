@@ -1,0 +1,19 @@
+// FX-1 bloom, Q with 4 taps (B3VITA_GXM_BLOOM_TAPS=4, a measurement / fallback): as bloomq_f.cg, but each H texel's
+// footprint read as ONE bilinear tap at its centre (the 2 x 2 mean taken before the bright pass: thin bright lines glow
+// less than on the PS2, which thresholds each pixel first). Paired with fullscreen_v.cg; no blend.
+uniform sampler2D src : TEXUNIT0;   // the stored 3D (bilinear)
+uniform float4 b;   // c, k1, k2, k3 (k / 128)
+uniform float4 c;   // xy: one Q texel in the source's uv
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    float3 q = float3(0.0, 0.0, 0.0);
+    for (int hy = 0; hy < 2; ++hy)
+        for (int hx = 0; hx < 2; ++hx) {
+            float2 o = (float2((float)hx, (float)hy) - 0.5) * 0.5;
+            float3 v = tex2D(src, v_uv + o * c.xy).rgb;
+            float3 s = min(max(v - b.x, float3(0.0, 0.0, 0.0)) * b.y, float3(1.0, 1.0, 1.0));
+            q += min(min(s * b.w, float3(1.0, 1.0, 1.0)) * b.z, float3(1.0, 1.0, 1.0));
+        }
+    return float4(min(q * 0.25 * (135.0 / 128.0), float3(1.0, 1.0, 1.0)), 1.0);
+}

@@ -1,0 +1,13 @@
+// FX-1 bloom (B3VITA_GXM_BLOOM): the 3D's copy (copy_f: the scene texture x 1) with CB3Bloom::CopyToScreen 0x2649D0 in it:
+// RGB = the copy + P x intensity (ALPHA 0x29 FIX 0x80: Cs + Cd on RGB; P upsampled bilinear, as the GS draws it), alpha =
+// the copy's. No extra full-screen pass. Paired with fullscreen_v.cg; no blend.
+uniform sampler2D scene : TEXUNIT0;   // the stored 3D (its own filter, as copy_f)
+uniform sampler2D glow : TEXUNIT1;    // the kept P (bilinear)
+uniform float4 g;   // x: intensity (int(128 x intensity) / 128)
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    float4 s = tex2D(scene, v_uv);
+    float3 p = tex2D(glow, v_uv).rgb * g.x;
+    return float4(min(s.rgb + p, float3(1.0, 1.0, 1.0)), s.a);
+}

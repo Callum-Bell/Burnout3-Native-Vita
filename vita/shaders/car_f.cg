@@ -1,0 +1,534 @@
+// car.frag for the Vita (SceShaccCg, fragment profile): the GS for the car program's two passes, folded into one draw
+// (docs/native-renderer.md §12.6). Frame units as the track's. Output X with alpha 1 - keep; the pipeline blends ONE,
+// ONE_MINUS_SRC_ALPHA. Paired with car_v.cg.
+// gl_FragCoord -> WPOS; the GLSL's uint Bayer index is computed in exact float arithmetic (no integer ops).
+uniform sampler2D tex : TEXUNIT0;      // the mesh's texture slot (atlas / underside / glass)
+uniform sampler2D envsky : TEXUNIT1;   // the 64x32 sky backdrop (display units)
+// gpu8 (b3gfx_gxm.cpp B3VITA_GPU_CARVAR): CF_VAR defined: the per-part branches decided at compile time, each the value
+// the uber form reads from its uniforms (CF_ENV mode.z 0 / 1 / 2, CF_ENH the enhanced gloss, CF_GLASS the glass mesh,
+// CF_FOG fog_colour.a > 0.5), and fog_amount's table (fogtab: mesh_f.cg's, the same expressions per index). CF_SHARE
+// (the 60 FPS mode, B3VITA_GPU_CARSHARE): the sky along the reflected ray computed once for the env pass and the gloss,
+// the horizon sample with the same azimuth (the same values but for float rounding)
+#if defined(CF_VAR) && !defined(CF_VFOG)
+uniform sampler2D fogtab : TEXUNIT2;
+#endif
+#ifdef CF_VAR
+#define C_ENV (CF_ENV != 0)
+#define C_ENV1 (CF_ENV == 1)
+#define C_ENH (CF_ENH != 0)
+#define C_GLASS (CF_GLASS != 0)
+#define C_FOG (CF_FOG != 0)
+#else
+#define C_ENV (mode.z > 0.5)
+#define C_ENV1 (mode.z < 1.5)
+#define C_ENH (refl.x > 0.0 && mode.z > 0.5 && mode.z < 1.5 && env_colour.r > 100.0)
+#define C_GLASS (mode.x < 0.5 && mode.y < 0.99)
+#define C_FOG (fog_colour.a > 0.5)
+#endif
+// WP-B step 6 (b3gfx_gxm.cpp B3VITA_GPU_CARFOLD): CF_MW (mode.w: 0 no env sky, 1 display units, 2 frame units) and CF_SUN
+// (to_sun.w > 0.5) defined: those branches decided at compile time, each the value the uniform holds for the part
+#if defined(CF_VAR) && defined(CF_MW)
+#define C_MW_ON (CF_MW != 0)
+#define C_MW_K (CF_MW == 2 ? 1.0 : 0.5)
+#define C_SUN (CF_SUN != 0)
+#else
+#define C_MW_ON (mode.w > 0.5)
+#define C_MW_K (mode.w > 1.5 ? 1.0 : 0.5)
+#define C_SUN (to_sun.w > 0.5)
+#endif
+
+uniform float4 env_colour;  // VU1 1012 (GS units)
+uniform float4 mode;        // x: 1 = ALPHA_1 C = As, y: FIX / 128, z: 0 no env pass, 1 ALPHA_2 0x54, 2 0x58; w: 1 = env sky bound
+                            // (display units), 2 = an env map in frame units bound
+// carub (b3gfx_gxm.cpp, B3VITA_GXM_CARUB=1): CF_CAR_UB defined: the frame's and the car's values (all but env_colour /
+// mode) in uniform buffer 0, written once a car; the same arithmetic
+#ifdef CF_CAR_UB
+uniform float4 to_sun : BUFFER[0];
+uniform float4 sun_colour : BUFFER[0];
+uniform float4 fog : BUFFER[0];
+uniform float4 fog_colour : BUFFER[0];
+uniform float4 refl : BUFFER[0];
+uniform float4 look0 : BUFFER[0];
+uniform float4 look1 : BUFFER[0];
+uniform float4 look2 : BUFFER[0];
+uniform float4 look3 : BUFFER[0];
+#else   // (the declarations as before)
+uniform float4 to_sun;      // xyz towards the sun; w: 1 = sun blob in the env map
+uniform float4 sun_colour;  // frame units; w: 1 = solid, in (0, 1) the screen-door fade, < 0 -opacity (traffic-popin)
+uniform float4 fog;         // z_scale, z_shift, fog_max, fog_sky (as mesh_f.cg)
+uniform float4 fog_colour;  // rgb frame units, a = 1: fog on
+uniform float4 refl;        // x: enhanced reflections' strength, y: the sky the car sees (0..1), z: Fresnel power, w: Fresnel floor
+uniform float4 look0;       // paint gain, paint darkening, glint size, glint gain          (b3gfx::CarLook)
+uniform float4 look1;       // sky gain, horizon gain, ground level, haze
+uniform float4 look2;       // glass weight, glass Fresnel, glass gain, glass darkening
+uniform float4 look3;       // rim, paint colour keep, -, strength
+#endif
+
+float b3_trunc(float x) { return x < 0.0 ? -floor(-x) : floor(x); }
+
+float fog_amount(float w)
+{
+#ifdef CF_VFOG
+    return w;   // WP-B O6: v_w holds the fog factor (car_v.cg CV_VFOG), per vertex and interpolated
+#else
+    if (w <= 0.0) return 0.0;
+    float z = fog.y + fog.x / w;
+    if (z >= 65535.0) return 0.0;
+    float i = floor(b3_trunc(max(z, 0.0)) / 256.0);   // int(max(z, 0.0)) >> 8
+#ifdef CF_VAR
+    return tex2D(fogtab, float2((i + 0.5) / 256.0, 0.5)).x;
+#else
+    float v;
+    if (i == 0.0) v = fog.w;
+    else if (i < 12.0) v = fog.z;
+    else {
+        float t = (1.4 / (0.4 + (i - 12.0) / 243.0) - 1.0) / 2.5;
+        t = t < 0.75 ? t * t * 1.3333334 : 1.0 - 4.0 * (1.0 - t) * (1.0 - t);
+        v = t * fog.z;
+    }
+    return clamp(b3_trunc(0.5 + 128.0 * v), 0.0, 255.0) / 128.0;
+#endif
+#endif
+}
+
+// gpu11 (b3gfx_gxm.cpp B3VITA_GPU_CARFAST, the 60 FPS mode only): CF_FAST defined: atan2 by a polynomial (Abramowitz &
+// Stegun 4.4.49 on [0, 1], |error| <= 1e-5 rad: 1e-4 of a texel of the 64-wide sky map) and the dome point e from the
+// unit d with one division in place of two ((sqrt(1 + t^2 - t) - 1) / (t - 1) with t = |y| / hor, times hor / hor, and
+// hor^2 + y^2 = 1): the same values but for rounding (equivalent to the eye). Without it the code as before.
+#ifdef CF_FAST
+float b3_atan2(float y, float x)
+{
+    float ax = abs(x), ay = abs(y);
+    float a = min(ax, ay) / max(max(ax, ay), 1e-30);
+    float s = a * a;
+    float r = a * (0.9998660 + s * (-0.3302995 + s * (0.1801410 + s * (-0.0851330 + s * 0.0208351))));
+    r = ay > ax ? 1.5707963 - r : r;
+    r = x < 0.0 ? 3.1415927 - r : r;
+    return y < 0.0 ? -r : r;
+}
+float dome_e_fast(float ay, float hor)
+{
+    float den = ay - hor;
+    float e = abs(den) < 1e-4 * hor ? 0.5 : (sqrt(max(1.0 - ay * hor, 0.0)) - hor) / den;
+    return clamp(e, 0.0, 1.0);
+}
+#endif
+
+// The car environment map's content (sky components 4 and 5), looked up by the reflected ray directly.
+float3 env_sky(float3 r)
+{
+    float3 d = normalize(r);
+    float hor = length(d.xz);
+#ifdef CF_FAST
+    float u = b3_atan2(d.z, d.x) * 0.15915494;
+    float e = dome_e_fast(abs(d.y), hor);
+#else
+    float u = atan2(d.z, d.x) * 0.15915494;
+    float t = abs(d.y) / max(hor, 1e-6);
+    // the dome point along d: (2e - e^2) / (1 - e^2) = t
+    float e = abs(t - 1.0) < 1e-4 ? 0.5 : (sqrt(1.0 + t * t - t) - 1.0) / (t - 1.0);
+    e = clamp(e, 0.0, 1.0);
+#endif
+    float h = 2.0 * e - e * e;
+    float v = d.y >= 0.0 ? 0.765625 - 0.75 * h : 0.765625 + 0.25 * h;
+    v = clamp(v, 0.5 / 32.0, 1.0 - 0.5 / 32.0);
+    float3 c = float3(0.0, 0.0, 0.0);
+    if (C_MW_ON)
+        c = tex2Dlod(envsky, float4(u, v, 0.0, 0.0)).rgb * C_MW_K;   // display units -> frame
+    if (C_SUN) {
+        // a sun blob; size and falloff as the main view's
+        float s = dot(d, to_sun.xyz);
+        float blob = smoothstep(cos(0.075), cos(0.0375), s);
+        c = lerp(c, min(sun_colour.rgb, float3(1.0, 1.0, 1.0)), blob);
+    }
+    return c;
+}
+
+#ifdef CF_SHARE
+// env_sky for a unit d whose azimuth term u = atan2(d.z, d.x) / 2 pi is known
+float3 env_sky_at(float3 d, float u)
+{
+    float hor = length(d.xz);
+#ifdef CF_FAST
+    float e = dome_e_fast(abs(d.y), hor);
+#else
+    float t = abs(d.y) / max(hor, 1e-6);
+    float e = abs(t - 1.0) < 1e-4 ? 0.5 : (sqrt(1.0 + t * t - t) - 1.0) / (t - 1.0);
+    e = clamp(e, 0.0, 1.0);
+#endif
+    float h = 2.0 * e - e * e;
+    float v = d.y >= 0.0 ? 0.765625 - 0.75 * h : 0.765625 + 0.25 * h;
+    v = clamp(v, 0.5 / 32.0, 1.0 - 0.5 / 32.0);
+    float3 c = float3(0.0, 0.0, 0.0);
+    if (C_MW_ON)
+        c = tex2Dlod(envsky, float4(u, v, 0.0, 0.0)).rgb * C_MW_K;
+    if (C_SUN) {
+        float s = dot(d, to_sun.xyz);
+        float blob = smoothstep(cos(0.075), cos(0.0375), s);
+        c = lerp(c, min(sun_colour.rgb, float3(1.0, 1.0, 1.0)), blob);
+    }
+    return c;
+}
+#ifdef CF_HZA
+// GPU-1 L6 (b3gfx_gxm.cpp B3VITA_GPU_CARHZA, with CF_MW on): env_sky_at with the fetched texel's alpha, which the renderer's
+// copy of the env sky holds as dot(env_sky_at(horizon point of that azimuth and height), 0.6667) / 2 (env_sharp's hz term)
+float3 env_sky_at_a(float3 d, float u, out float ha)
+{
+    float hor = length(d.xz);
+#ifdef CF_FAST
+    float e = dome_e_fast(abs(d.y), hor);
+#else
+    float t = abs(d.y) / max(hor, 1e-6);
+    float e = abs(t - 1.0) < 1e-4 ? 0.5 : (sqrt(1.0 + t * t - t) - 1.0) / (t - 1.0);
+    e = clamp(e, 0.0, 1.0);
+#endif
+    float h = 2.0 * e - e * e;
+    float v = d.y >= 0.0 ? 0.765625 - 0.75 * h : 0.765625 + 0.25 * h;
+    v = clamp(v, 0.5 / 32.0, 1.0 - 0.5 / 32.0);
+    float4 s4 = tex2Dlod(envsky, float4(u, v, 0.0, 0.0));
+    ha = s4.a;
+    float3 c = s4.rgb * C_MW_K;
+    if (C_SUN) {
+        float s = dot(d, to_sun.xyz);
+        float blob = smoothstep(cos(0.075), cos(0.0375), s);
+        c = lerp(c, min(sun_colour.rgb, float3(1.0, 1.0, 1.0)), blob);
+    }
+    return c;
+}
+#endif
+#endif
+
+// Enhanced car reflections (presentation only; refl.x > 0): a clearcoat over the game's lit paint.
+#ifdef CF_SHARE
+#ifdef CF_HZA
+float3 env_sharp(float3 d, float3 sky, float u, float hza, float litv, float open, out float dark, out float glint)
+{
+    glint = 0.0;
+    float hzl = hza * 2.0;   // GPU-1 L6: the horizon term from the sky fetch's alpha (env_sky_at_a)
+#else
+float3 env_sharp(float3 d, float3 sky, float u, float litv, float open, out float dark, out float glint)
+{
+    glint = 0.0;
+    float3 hz = env_sky_at(normalize(float3(d.x, 0.05, d.z)), u);   // the same azimuth as d
+    float hzl = dot(hz, float3(0.6667, 0.6667, 0.6667));
+#endif
+#else
+float3 env_sharp(float3 d, float litv, float open, out float dark, out float glint)
+{
+    glint = 0.0;
+    float3 sky = env_sky(d);
+    float3 hz = env_sky(normalize(float3(d.x, 0.05, d.z)));
+    float hzl = dot(hz, float3(0.6667, 0.6667, 0.6667));
+#endif
+    float lum = dot(sky, float3(0.3333, 0.3333, 0.3333));
+    float3 tint = normalize(sky + float3(0.02, 0.02, 0.02)) * 1.7;           // the colour of the sky, not its grey
+    float3 c;
+    if (d.y >= 0.0) {
+        float band = exp(-d.y * 9.0);                                        // the haze hugging the horizon
+        float cloud = smoothstep(0.18, 0.55, lum);
+        c = tint * (0.18 + look1.x * cloud * cloud + look1.y * band * band) * (0.5 + hzl);
+        dark = 0.0;
+    } else {
+        c = tint * look1.z;                                                  // the road and verge: a dark mirror
+        dark = smoothstep(0.0, -0.12, d.y);
+    }
+    if (C_SUN) {
+        float sd = max(dot(d, to_sun.xyz), 0.0);
+        float disc = smoothstep(cos(0.075 * look0.z), cos(0.04 * look0.z), sd);   // a hard sun glint
+        glint = (1.0 * disc + 0.08 * pow(sd, 50.0)) * open;                  // white, added as light only
+    }
+    c += float3(look1.w, look1.w, look1.w);                                  // a uniform haze (0 by default)
+    c = lerp(float3(0.03, 0.03, 0.03) + 0.06 * litv, c, lerp(0.15, 1.0, open));   // under cover: dark surroundings
+    dark = lerp(0.5, dark, open);
+    glint *= open;
+    return c;
+}
+
+#ifdef CF_VENV
+// GPU-16 (b3gfx_gxm_gpu16.inc, B3VITA_GPU_CARVENV): env_sharp's body with the reflected ray's height `dy` and its sun term
+// `sdot` (dot(d, to_sun)) interpolated from the vertices (car_v.cg CV_VENV), the sky and the horizon term already read
+float3 env_sharp_v(float dy, float sdot, float3 sky, float hzl, float litv, float open, out float dark, out float glint)
+{
+    glint = 0.0;
+    float lum = dot(sky, float3(0.3333, 0.3333, 0.3333));
+    float3 tint = normalize(sky + float3(0.02, 0.02, 0.02)) * 1.7;
+    float3 c;
+    if (dy >= 0.0) {
+        float band = exp(-dy * 9.0);
+        float cloud = smoothstep(0.18, 0.55, lum);
+        c = tint * (0.18 + look1.x * cloud * cloud + look1.y * band * band) * (0.5 + hzl);
+        dark = 0.0;
+    } else {
+        c = tint * look1.z;
+        dark = smoothstep(0.0, -0.12, dy);
+    }
+    if (C_SUN) {
+        float sd = max(sdot, 0.0);
+        float disc = smoothstep(cos(0.075 * look0.z), cos(0.04 * look0.z), sd);
+        glint = (1.0 * disc + 0.08 * pow(sd, 50.0)) * open;
+    }
+    c += float3(look1.w, look1.w, look1.w);
+    c = lerp(float3(0.03, 0.03, 0.03) + 0.06 * litv, c, lerp(0.15, 1.0, open));
+    dark = lerp(0.5, dark, open);
+    glint *= open;
+    return c;
+}
+#endif
+
+// GPU-14 (b3gfx_gxm_gpu14.inc, B3VITA_GPU_HVARY): CF_HV defined: the direction varyings (v_refl, v_nrm, v_view: each
+// normalised before use) and, with CF_VFOG, the fog factor v_w iterated in half precision; CF_HVC: the colour bytes
+// v_colour too (0..255: whole bytes exact, an interpolated value within 1/8). v_uv stays float (the texel position). The
+// arithmetic after the read is float as before: only the iterator's output format changes (to the eye the same; the
+// start check reports the bytes).
+#ifdef CF_HV
+#define CF_TD half3
+#ifdef CF_VFOG
+#define CF_TW half
+#else
+#define CF_TW float
+#endif
+#else
+#define CF_TD float3
+#define CF_TW float
+#endif
+#ifdef CF_HVC
+#define CF_TC half4
+#else
+#define CF_TC float4
+#endif
+float4 main(float2 v_uv : TEXCOORD0,
+            CF_TC v_colour_i : TEXCOORD1,
+#if defined(CF_VENV) && defined(CF_SKYND)   // GPU-18 SHCUT SKYND: car_v.cg CV_SKYND's outputs (each sky coordinate a float2)
+            float2 v_s0 : TEXCOORD2,    // (u [0, 1), the dome row)
+            float2 v_s1 : TEXCOORD3,    // (u (-0.5, 0.5], the dome row)
+            float4 v_ws4 : TEXCOORD4,   // CV_VENV's v_ws, the ray's x
+#if CF_ENH != 0
+            float2 v_h0 : TEXCOORD5,    // (u [0, 1), the horizon point's row)
+            float2 v_h1 : TEXCOORD6,    // (u (-0.5, 0.5], the horizon point's row)
+            float2 v_gl2 : TEXCOORD7,   // CV_VENV's v_gl.xy
+#endif
+#elif defined(CF_VENV)   // GPU-16: car_v.cg CV_VENV's outputs (the env pass's sky coordinates per vertex); only with CF_VAR
+            float4 v_env : TEXCOORD2,
+            float3 v_ws : TEXCOORD3,
+#if CF_ENH != 0
+            float3 v_gl : TEXCOORD4,
+#endif
+#else
+            CF_TD v_refl_i : TEXCOORD2,
+            CF_TW v_w_i : TEXCOORD3,
+            CF_TD v_nrm_i : TEXCOORD4,
+            CF_TD v_view_i : TEXCOORD5,
+#endif
+            float4 wpos : WPOS) : COLOR
+{
+    float4 v_colour = (float4)v_colour_i;
+    // GPU-18 SHCUT (b3gfx_gxm_gpu18.inc): CF_TEX1 `tex` read before the fade's discard; CF_SKYND the sky read at the
+    // varyings themselves: unconditional reads at an unmodified varying (non-dependent); the same coordinates, the same texels
+#ifdef CF_TEX1
+    float4 t = tex2D(tex, v_uv);
+#endif
+#if defined(CF_VENV) && defined(CF_SKYND)
+    float3 g18_k0 = tex2D(envsky, v_s0).rgb, g18_k1 = tex2D(envsky, v_s1).rgb;
+#if CF_ENH != 0 && !defined(CF_HZA)
+    float3 g18_h0 = tex2D(envsky, v_h0).rgb, g18_h1 = tex2D(envsky, v_h1).rgb;
+#endif
+    float4 v_env = float4(v_s0.x, v_s1.x, v_s0.y, v_ws4.w);
+    float3 v_ws = v_ws4.xyz;
+#if CF_ENH != 0
+    float3 v_gl = float3(v_gl2, 0.0);
+#endif
+#endif
+#ifdef CF_VENV
+    float v_w = v_ws.x;
+#if CF_ENH == 0
+    float3 v_gl = float3(0.0, 0.0, 0.0);   // (no gloss: never read)
+#endif
+#else
+    float3 v_refl = (float3)v_refl_i;
+    float v_w = (float)v_w_i;
+    float3 v_nrm = (float3)v_nrm_i;
+    float3 v_view = (float3)v_view_i;
+#endif
+    // mac5: a screen-door fade (4 x 4 ordered threshold); traffic-popin: opacity instead (w < 0)
+    float door = sun_colour.w, opacity = 1.0;
+// GPU-14 (b3gfx_gxm_gpu14.inc, B3VITA_GPU_CARNOFADE): CF_NOFADE defined: a blended part drawn only with sun_colour.w
+// == 1 (no fade, no traffic-popin opacity): the branches below never taken, so no discard in the program (and opacity 1)
+#if !defined(CF_OPAQUE) && !defined(CF_NOFADE)   // gpu2 (b3gfx_gxm.cpp B3VITA_GPU_CAROPQ): drawn only with sun_colour.w == 1 (solid: no fade)
+    if (door < 0.0) { opacity = -door; door = 1.0; }
+    if (door < 1.0) {
+        // the 4 x 4 Bayer index from the pixel's bits: x = px & 3, y = py & 3, xy = x ^ y,
+        // b = ((xy & 1) << 3) | ((x & 1) << 2) | (xy & 2) | ((x >> 1) & 1)
+        float2 pf = floor(wpos.xy);
+        pf = pf - 4.0 * floor(pf / 4.0);
+        float x0 = pf.x - 2.0 * floor(pf.x / 2.0), x1 = floor(pf.x / 2.0);
+        float y0 = pf.y - 2.0 * floor(pf.y / 2.0), y1 = floor(pf.y / 2.0);
+        float bb = 8.0 * abs(x0 - y0) + 4.0 * x0 + 2.0 * abs(x1 - y1) + x1;
+        if (door <= (bb + 0.5) / 16.0) discard;
+    }
+#endif
+#ifndef CF_TEX1
+    float4 t = tex2D(tex, v_uv);
+#endif
+    bool glass_mesh = C_GLASS;
+    bool enh = C_ENH;   // CAR REFLECTIONS: Enhanced
+    float3 cs = min(t.rgb * (v_colour.rgb / 128.0), float3(1.0, 1.0, 1.0));
+    float a = min(floor(t.a * 128.0 * v_colour.a / 128.0), 255.0) / 128.0;  // As / 128 (texel alpha 0x80 = 1.0)
+#if defined(CF_KD) && CF_KA
+    float k = a;        // GPU-18 SHCUT CARK: the part's mode.x is 1 (ALPHA_1 As)
+#elif defined(CF_KD) && defined(CF_OPAQUE)
+    float k = 1.0;      // GPU-18 SHCUT CARK: CAROPQ without As: mode.y = FIX 128 / 128 = 1.0 exactly
+#elif defined(CF_KD)
+    float k = mode.y;   // GPU-18 SHCUT CARK: mode.x 0
+#else
+    float k = mode.x > 0.5 ? a : mode.y;
+#endif
+    float3 X = k * cs;
+    float keep = 1.0 - k;
+#ifdef CF_MSKBR
+    // RES-G2 (b3gfx_gxm_punch.inc, B3VITA_GPU_CARMSK): the env pass and the gloss only where they change the pixel. The env
+    // pass adds a x ce (X x (1 - a) + a ce, keep x (1 - a)): with a = 0 it leaves X and keep as they are; the gloss scales
+    // by msk (glass: wg = msk (...), the rim and glint x msk; paint: F = msk (...)): with msk = 0 it leaves X and keep as
+    // they are (msk = 0 exactly). Those pixels skip the reflected ray, the sky reads and the gloss (a branch; the same values elsewhere)
+    float g2_msk = C_ENH ? refl.x * look3.w * smoothstep(0.30, 0.85, t.a) : 0.0;
+    bool g2_env = C_ENV && a > 0.0;
+    bool g2_enh = enh && g2_msk != 0.0;
+#endif
+#if defined(CF_VENV)
+    // GPU-16: the sky texel at the interpolated coordinates (env_sky_at / env_sky_at_a with u and v from the vertices)
+    float su = v_env.w > 0.0 ? v_env.y : v_env.x;   // the azimuth form continuous over this triangle
+    float3 sky0 = float3(0.0, 0.0, 0.0);
+    float hza = 0.0;
+#ifdef CF_MSKBR
+    if (g2_env || g2_enh) {
+#else
+    {
+#endif
+#ifdef CF_HZA
+        float4 s4 = tex2Dlod(envsky, float4(su, v_env.z, 0.0, 0.0));
+        hza = s4.a;
+        sky0 = s4.rgb * C_MW_K;
+#elif defined(CF_SKYND)
+        if (C_MW_ON) sky0 = (v_env.w > 0.0 ? g18_k1 : g18_k0) * C_MW_K;   // GPU-18: the texel at (su, v_env.z) read above
+#else
+        if (C_MW_ON) sky0 = tex2Dlod(envsky, float4(su, v_env.z, 0.0, 0.0)).rgb * C_MW_K;
+#endif
+        if (C_SUN) sky0 = lerp(sky0, min(sun_colour.rgb, float3(1.0, 1.0, 1.0)), smoothstep(cos(0.075), cos(0.0375), v_ws.y));
+    }
+#elif defined(CF_SHARE) && defined(CF_MSKBR)
+    float3 sd = float3(0.0, 0.0, 1.0);
+    float su = 0.0;
+    float3 sky0 = float3(0.0, 0.0, 0.0);
+    float hza = 0.0;
+    if (g2_env || g2_enh) {
+        sd = normalize(v_refl);
+#ifdef CF_FAST
+        su = b3_atan2(sd.z, sd.x) * 0.15915494;
+#else
+        su = atan2(sd.z, sd.x) * 0.15915494;
+#endif
+#ifdef CF_HZA
+        sky0 = env_sky_at_a(sd, su, hza);
+#else
+        sky0 = env_sky_at(sd, su);
+#endif
+    }
+#elif defined(CF_SHARE)
+    float3 sd = normalize(v_refl);
+#ifdef CF_FAST
+    float su = b3_atan2(sd.z, sd.x) * 0.15915494;
+#else
+    float su = atan2(sd.z, sd.x) * 0.15915494;
+#endif
+#ifdef CF_HZA
+    float hza;
+    float3 sky0 = env_sky_at_a(sd, su, hza);
+#else
+    float3 sky0 = env_sky_at(sd, su);
+#endif
+#endif
+#ifdef CF_MSKBR
+    if (g2_env) {
+#else
+    if (C_ENV) {
+#endif
+#if defined(CF_SHARE) || defined(CF_VENV)
+        float3 ce = min(sky0 * (env_colour.rgb / 128.0), float3(1.0, 1.0, 1.0));
+#else
+        float3 ce = min(env_sky(v_refl) * (env_colour.rgb / 128.0), float3(1.0, 1.0, 1.0));
+#endif
+        if (C_ENV1) { X = X * (1.0 - a) + a * ce; keep *= 1.0 - a; }
+        else X += a * ce;
+    }
+#ifdef CF_MSKBR
+    if (g2_enh) {
+#else
+    if (enh) {
+#endif
+        // enhanced: a gloss added on top of Original's result; v_colour.rgb is the SH irradiance lighting
+        float litv = clamp(dot(v_colour.rgb, float3(0.3333, 0.3333, 0.3333)) / 128.0, 0.0, 1.0);
+#ifdef CF_VENV
+        float cs2 = v_gl.y;   // GPU-16: |n . view| per vertex
+#else
+        float3 N = normalize(v_nrm), V = -normalize(v_view);
+        float cs2 = clamp(abs(dot(N, V)), 0.0, 1.0);
+#endif
+        float fr = pow(1.0 - cs2, refl.z);
+        float open = refl.y;   // no sky in a tunnel or under cover
+        bool glass = glass_mesh;
+        float msk = refl.x * look3.w * smoothstep(0.30, 0.85, t.a);
+        float dark;
+        float glint;
+#if defined(CF_VENV)
+#ifdef CF_HZA
+        float hzl = hza * 2.0;
+#else
+        float3 hz = float3(0.0, 0.0, 0.0);   // the horizon point's sky: its row and sun term from the vertices
+#ifdef CF_SKYND
+        if (C_MW_ON) hz = (v_env.w > 0.0 ? g18_h1 : g18_h0) * C_MW_K;   // GPU-18: the texel at (su, the horizon row) read above
+#else
+        if (C_MW_ON) hz = tex2Dlod(envsky, float4(su, v_gl.z, 0.0, 0.0)).rgb * C_MW_K;
+#endif
+        if (C_SUN) hz = lerp(hz, min(sun_colour.rgb, float3(1.0, 1.0, 1.0)), smoothstep(cos(0.075), cos(0.0375), v_ws.z));
+        float hzl = dot(hz, float3(0.6667, 0.6667, 0.6667));
+#endif
+        float3 E = env_sharp_v(v_gl.x, v_ws.y, sky0, hzl, litv, open, dark, glint);
+#elif defined(CF_SHARE) && defined(CF_HZA)
+        float3 E = env_sharp(sd, sky0, su, hza, litv, open, dark, glint);
+#elif defined(CF_SHARE)
+        float3 E = env_sharp(sd, sky0, su, litv, open, dark, glint);
+#else
+        float3 E = env_sharp(normalize(v_refl), litv, open, dark, glint);
+#endif
+        float Ls = dot(E, float3(0.3333, 0.3333, 0.3333));
+        if (glass) {
+            // dark glass, a strong sky in it and a bright rim at the edges
+            float wg = msk * (look2.x + look2.y * fr);
+            X = X * (1.0 - look2.w * msk) * (1.0 - wg)
+                + wg * Ls * look2.z * lerp(float3(1.0, 1.0, 1.0), normalize(E + float3(0.02, 0.02, 0.02)) * 1.7, 0.25)
+                + msk * (fr * look3.x + glint * look0.w * 0.4);
+            keep *= (1.0 - 0.30 * msk) * (1.0 - wg);
+        } else {
+            // paint: the reflection is a scaling of the paint's own colour plus a white glint: it never tints
+            float F = msk * (refl.w + (1.0 - refl.w) * fr);
+            float mx = max(max(X.r, X.g), X.b);
+            float3 tnt = mx > 0.03 ? X / mx : float3(1.0, 1.0, 1.0);
+            tnt = lerp(E / max(max(max(E.r, E.g), E.b), 0.01), tnt, look3.y);
+            X = X * (1.0 - look0.y * F * dark) + F * Ls * look0.x * tnt + F * glint * look0.w;
+        }
+    }
+    // CB3Fog::Render is a post pass over the whole frame by Z: fog the car's own contribution here.
+    if (C_FOG) {
+        float f = min(fog_amount(v_w), 1.0);
+        X = (1.0 - f) * X + f * fog_colour.rgb * (1.0 - keep);
+    }
+#ifdef CF_OPAQUE
+    // gpu2: drawn only without ALPHA_1 As and with FIX 128 (k = 1, keep = 0): the blend's X + 0 Cd is X, its frame
+    // alpha (ZERO, ZERO) 0; drawn unblended, so the GPU's hidden-surface removal keeps it
+    return float4(X, 0.0);
+#else
+    float4 out_color = float4(X, 1.0 - keep);
+    // traffic-popin: at `opacity` over the frame: the blend is X + keep Cd (premultiplied), so both scale
+    if (opacity < 1.0) out_color *= opacity;
+    return out_color;
+#endif
+}

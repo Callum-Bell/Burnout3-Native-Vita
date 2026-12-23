@@ -1,0 +1,36 @@
+// post_lean.frag for the Vita (SceShaccCg, fragment profile). The bloom's one-draw composite: the resolved 3D picture
+// (src, read texel-exact) plus the kept picture P (src2, cubic B-spline through four bilinear taps) x intensity; no blend,
+// the frame alpha kept. a.w = 1: the SOFT screen blend f + g (1 - f); else the game's own sum f + g. Paired with
+// fullscreen_v.cg.
+uniform sampler2D src : TEXUNIT0;
+uniform sampler2D src2 : TEXUNIT1;
+uniform float4 a;   // w: 1 = soft
+uniform float4 b;   // x: intensity
+uniform float4 c;   // zw: P's texel size (uv)
+
+float3 bspline(sampler2D t, float2 uv, float2 texel)
+{
+    float2 p = uv / texel - 0.5;
+    float2 f = frac(p);
+    float2 i = floor(p);
+    float2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0;
+    float2 w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+    float2 w2 = (1.0 + 3.0 * f + 3.0 * f * f - 3.0 * f * f * f) / 6.0;
+    float2 w3 = f * f * f / 6.0;
+    float2 g0 = w0 + w1;
+    float2 g1 = w2 + w3;
+    float2 h0 = (i - 0.5 + w1 / g0) * texel;
+    float2 h1 = (i + 1.5 + w3 / g1) * texel;
+    return g0.y * (g0.x * tex2D(t, float2(h0.x, h0.y)).rgb + g1.x * tex2D(t, float2(h1.x, h0.y)).rgb) +
+           g1.y * (g0.x * tex2D(t, float2(h0.x, h1.y)).rgb + g1.x * tex2D(t, float2(h1.x, h1.y)).rgb);
+}
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    float4 f = tex2D(src, v_uv);
+    float3 g = bspline(src2, v_uv, c.zw) * b.x;
+    float3 rgb;
+    if (a.w > 0.5) rgb = f.rgb + g * (1.0 - f.rgb);
+    else rgb = f.rgb + g;
+    return float4(rgb, f.a);
+}

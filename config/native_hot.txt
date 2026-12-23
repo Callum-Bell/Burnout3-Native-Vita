@@ -1,0 +1,82 @@
+# native mode: the hot EE functions made native (src/native/native_hot/hot.h). One function a line:
+#   <guest address>  <B3NATIVE_HOT name>  <file>  <in "all">  # what it is; race profile self share of the game thread
+#   (race profile, all native stages: 1% = 0.63 ms of a 63.3 ms tick); the check; the PC speedups
+# The table in the code (each file's register_* function) is the authority; this file is the record.
+# B3NATIVE_HOT=all switches on every line with "yes" in the fourth column; names / hex addresses / -name pick one.
+#
+# Checks (K2 race, all on, B3NATIVE_HOT_CHECK=7:300: the native and the generated function on the same state):
+#   FLOATS  = NM_STAGES=FLOATS (the Vita native eboot's float mode, RZ + FZ)
+#   nm0x0   = no stage (generated code PS2-exact floats, natives round to nearest)
+# Every function, both builds: return bad 0, VU0 data memory bad 0, cost exact on identical inputs.
+# Speedups: generated / native ns a call through the same hook (B3NATIVE_HOT_TIME), inclusive of callees:
+#   F  = FLOATS, the function hooked alone (the same trajectory in both runs)
+#   V  = VU0A + VU0B (the host-float VU0 kernels), all hooked
+# Drift (the drift harness, nm0x0, all of the first commit's set on): gates (a) growth and (c) outcome pass; (b) bias
+# fails -- as it does for a null candidate (the exact path with envelope-style one-bit pokes only),
+# so the gate does not separate these natives from noise on 7 envelope runs.
+# Note: that (b) fail was the gate (its pooled sign test), not a native; null2 was an nm0x0 binary,
+# not a null. The true null (the envelope's
+# own binary) passes 3 of 3; with the run-level rank test that replaced it, B3NATIVE_HOT=all on k2b_c9_np passes (b)
+# over 9 runs (rank p 0.76), as does the same binary without HOT.
+#
+0x00274C90  IntersectLineTriangle  wheels.cpp      no   # GtIntersection::IntersectLineTriangle, the EE glue round VU0 entry 123 (0.4% + 1.1% VU0): FLOATS 0 differ; F x1.0
+0x001CE1A0  DoWheelLineCollision   wheels.cpp      yes  # CB3VehiclePhysics::DoWheelLineCollision (2.2%): 0 bad (max rel 2.5e-7); F x2.0, V x3.1 (nm0x0)
+0x001CDB70  CollideWheels          wheels.cpp      yes  # CB3VehiclePhysics::CollideWheels (1.5%; runs DoWheelLineCollision's body directly): FLOATS max rel 7e-8; F x2.2, V x12
+0x001C1B20  ApplyDrivingForces     physics.cpp     yes  # CB3RaceCarPhysics::ApplyDrivingForces (1.3%): FLOATS max rel 4.7e-4 (tolerance rel 1e-2 / abs 1 for nm0x0: cancelling wheel torques; a ps2f build of the same code is bit-exact); F x1.7, V x7.7
+0x001CC900  UpdateSuspension       suspension.cpp  yes  # CB3VehiclePhysics::UpdateSuspension (1.05%): FLOATS max rel 3e-6 (nm0x0: torque lanes outside 2e-4 by cancellation); F x1.8, V x6.3
+0x001AC470  CollidingBodyUpdate    suspension.cpp  yes  # CB3CollidingBody::Update (1.15%): FLOATS max rel 1.2e-7; F x2.3, V x10.8
+0x00148440  IsInSegment            ai.cpp          yes  # CB3AILane::IsInSegment (1.14%): 0 differ; F x1.2, V x1.8
+0x00149180  CalculateSpline        ai.cpp          yes  # CB3AITargetSpline::CalculateSpline (0.5%; IsInSegment's body direct): FLOATS 0 differ (abs tol 1e-3 for nm0x0); F x2.9, V x8.7
+0x0013E530  FillInNoGoData         ai.cpp          yes  # CB3AIAvoidanceMap::FillInNoGoData (0.43%): 0 differ; F x2.8, V x3.6
+0x0015F410  IntersectLineSegment   traffic.cpp     yes  # CB3TrafficAxle::IntersectLineSegment (0.9%; two entry-123 launches): FLOATS 0 differ; F x1.05, V x1.25
+0x00172E40  UpdatePosition         traffic.cpp     no   # CB3TrafficVehicle::UpdatePosition (0.62%): FLOATS max rel 7e-8; F x0.82 (slower), V x2.0
+0x001618C0  func_001618C0          traffic.cpp     no   # the traffic spline cubic round VU0 image 004839E0 entry 0 (0.55% VU0): 0 differ; F x1.05 (the launch dominates)
+0x001C6210  CacheWorldTriangle     world.cpp       yes  # func_001C6210, one triangle of CacheWorldTriangles (0.67%): 0 differ; F x2.3, V x2.8
+0x002BEDC0  ClipPolyToAABB         world.cpp       yes  # func_002BEDC0 (0.34%): FLOATS 0 bad (near-zero words within abs tol); F x1.9, V x4.6
+0x002BEEB0  ClipPolyBy2AxisPlanes  world.cpp       yes  # func_002BEEB0 (0.6%; ClipPolyToAABB runs its body directly): 0 differ; F x1.06
+0x001B4AB0  GetIntervals           world.cpp       yes  # CB3PhysicsManager::GetIntervals (0.43%): 0 differ; F x1.4
+0x001B8F00  PhysicsManagerUpdate   manager.cpp     no   # CB3PhysicsManager::Update (0.69% self, 19.5% incl.; every call kept): alone, RAM hashes equal to the hook off (nm0x0); F x0.96
+0x00273070  IntersectSphere        manager.cpp     yes  # func_00273070, the sphere vs Soup16 walk (1.0% + 2.4% VU0; both launches kept): 0 differ; F x1.0, V x1.7 (the EE walk matters once the kernels run the launches)
+#
+# Batch 2 (race profile at 30 Hz, all native stages: 1% = ~0.31 ms of a 31 ms frame).
+# Checks: NM_STAGES="RENDER FLOATS VU0A VU0B AUDIO MEM CALLS", B3NATIVE_HOT_CHECK=7:300 (300 checks each), the check now
+# covering this thread's live host-local arena (N5 arena locals: the listener's in / out live there). Every function:
+# return bad 0, cost bad 0, VU0 bad 0. Speedups: generated / native ns a call through the same hook (B3NATIVE_HOT_TIME).
+0x00125338  QsortEnds              sort.cpp        yes  # qsort of CB3PhysicsManager::Update's interval ends, comparator 0x1B9820, 8-byte records (2.49%; other sorts -> the platform's): 0 words differ; x2.3
+0x002AE520  ListenerVoiceAttrs     sound.cpp       yes  # _rwaListenerManagerCalculateVoiceAttributes + listener calc / RwaV3dLength / RwV3dNormalize inline, mode 2's TransformVoice by its host wrapper (~1.6%): 0 words differ; x1.65
+0x0028E2E0  SkidModelUpdate        sound.cpp       yes  # CB3SoundSkidModel::Update(wheels, ...) (1.77%): 0 bad (max rel 5.5e-3 within tolerance); x1.9
+0x00389100  VoiceManagerUpdate     sound.cpp       yes  # CGtSoundVoiceManager::Update with CGtSoundVirtualVoice::Update(ffff) / IsPlaying x128 inline (0.60 + 0.53%): 0 words differ; x2.2
+0x002F2E70  CollideMeshBox         world.cpp       yes  # func_002F2E70 (CollideWithWorld's mesh vs box, ClipPolyToAABB's body; 1.24%): 0 bad (near-zero words within abs tol); x1.9
+# Drift (the drift harness, B3NATIVE_HOT=all incl. batch 2): (a) growth pass, (b) bias FAIL (bias_speed), (c) outcome
+# pass -- the same as the batch-1-only control on the same binary, so batch 2 changes no gate.
+#
+# GT-1 (2026-11-25; the crash stretch's game thread): early-outs that decide from the inputs, before any launch, that the
+# generated function's result is "nothing", else the generated function (next). Proof (PC, the device's
+# switches, race_check SCENARIO=crash to its end): RAM hashes every 60 VBlanks with the four on / off, and on with
+# B3NATIVE_HOT_POISON=1 (the registers / VU0 data the skipped launches write overwritten after each skip), MBs 0-30 equal.
+0x00272EA0  VU0BSkip               kdtree.cpp      yes  # func_00272EA0 (via the thunk 0x2BEDB0), a triangle clipped by a hull's planes (3.2% of the crash stretch, all VU0): all 3 vertices outside one plane by 2^-13 of the terms + 2^-20 -> v0 0 (the clip empties there); crash 83% of 77.7k calls skipped
+0x00273BF0  LineNearestNoHit       kdtree.cpp      yes  # IntersectLineNearest (u16 soup): no polygon box meets the segment's widened box -> eGtIR_Outside, nothing written; crash 36% of 30.7k calls
+0x00273400  LineCbNoHit            kdtree.cpp      yes  # func_00273400 (the KD tree's IntersectLine with a callback): the same test -> false, no callback; crash 72% of 54.5k calls
+0x002F34C0  SprCopy                sprcopy.cpp     yes  # func_002F34C0, the effects' copy through the scratchpad (0.7% race, all [hw]): every chunk but the last copied once, straight; the last by the generated function (scratchpad / D8 / D9 / D_STAT as before)
+#
+# CRASH-60 (2026-11-28; the crash walk's game step 6 -> 43 ms over a pile-up): the convex-hull edge clip of the car /
+# body contacts, exact by construction (the generated unit's b3vu / ps2f / ee_div primitives in its order; the VU0 vf1 /
+# vf2 / ACC it leaves written back before each charge), zero check tolerance. Not in "all" until the device's check
+# (0 bad) and RAM-hash pair pass.
+0x002B78A0  ClipEdgesByPlane       hull.cpp        no   # CB3ConvexHullCollide::ClipEdgesByPlane: edge pairs by one plane (race crash stretch 0.41% self)
+0x002B7A00  ClipEdgesByHull        hull.cpp        no   # CB3ConvexHullCollide::ClipEdgesByHull: every plane inline (no per-plane guest call), the 1e-7 dedupe
+#
+# CRASH-60 round 2 (2026-11-28; a measured crash peak: DoCollideHullToHull 7.8 ms a step over 50 calls, func_002B7F70
+# 4.85 ms over 10): the two hull leaves whole, exact by construction (the generated statements and GtMathPs2 header ops in
+# their order, the units' inline asm helpers verbatim; hull2.cpp built with -frounding-math -fno-math-errno as gen/), zero
+# check tolerance. Not in "all" until the device's check and hash pair pass.
+0x002B8920  HullToHull             hull2.cpp       no   # CB3ConvexHullCollide::DoCollideHullToHull with BuildClippedEdgeList x2, ClipEdgesByHull x2 (hull_clip.h), func_002B7BF0 x2 inline
+0x002B7F70  HullTris               hull2.cpp       no   # func_002B7F70 (CollideBodyHullWithWorld's hull vs world triangles): thunk 0x2BEDB0 and func_002B7DB0 inline, func_00272EA0 dispatched
+# CRASH-60 round 3 (2026-11-28): HullToHull with an exact input-keyed memo (one or the other: the same address); proposed
+# default: "yes" (B3NATIVE_HOT=all,HullMemo) once the device's checks show differ 0, the hash pairs agree and it
+# beats the plain native on time
+0x002B8920  HullMemo               hull2.cpp       no   # DoCollideHullToHull's native + memo: key = the params' 4 matrices + both hulls' data; replay v0 / params / ping-pong extents / charges / asm-state words
+#
+# STEP-CUT PMU (2026-12-12; Coastal S CPU-bound): B3NATIVE_PMU=1 / 2 (whole-RAM check) / 3 (sweep check) installs it
+# in PhysicsManagerUpdate's place, whatever B3NATIVE_HOT says. Not in "all" until its device checks pass.
+0x001B8F00  PmuUpdate          pmu.cpp         no   # CB3PhysicsManager::Update: GetIntervals direct, AllowCollision inline, the sweep on arrays (NEON z tests under FZ)

@@ -1,0 +1,32 @@
+// blur.frag for the Vita (SceShaccCg, fragment profile). The zoom blurs (docs/native-renderer.md §21.3 radial, §25
+// directional) in a buffer H. Paired with fullscreen_v.cg.
+//   mode 0: the frame copied into H (x the RGBAQ gain, clamped), H's alpha = the radial blur mask (or 1)
+//   mode 1: one blur pass: H blended 50 % with itself sampled towards the centre (RGB), alpha kept
+//   mode 2: the composite: H x colour (clamped), alpha = H's alpha x the amount
+uniform sampler2D src : TEXUNIT0;
+uniform sampler2D mask : TEXUNIT1;
+uniform float4 a;   // x: mode (0 downsample (+ mask), 1 blur pass, 2 composite), y: amount, z: colour, w: 1 = flip
+uniform float4 b;   // centre xy (fractions of the view, y down), radius xy
+uniform float4 c;   // xy: this pass's zoom towards the centre; z: the RGBAQ gain (136/128 radial, 1 directional); w: 1 = mask
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    int mode = (int)(a.x + 0.5);
+    float4 out_color;
+    if (mode == 0) {
+        float2 d = v_uv - b.xy;
+        float vv = d.y > 0.0 ? d.y / b.w : (a.w > 0.5 ? -d.y / b.w : 0.0);
+        float m = 1.0;
+        if (c.w > 0.5)
+            m = tex2D(mask, float2(abs(d.x) / b.z, vv)).a;
+        out_color = float4(min(tex2D(src, v_uv).rgb * c.z, float3(1.0, 1.0, 1.0)), m);
+    } else if (mode == 1) {
+        float4 h = tex2D(src, v_uv);
+        float3 z = min(tex2D(src, b.xy + c.xy * (v_uv - b.xy)).rgb * c.z, float3(1.0, 1.0, 1.0));
+        out_color = float4(0.5 * z + 0.5 * h.rgb, h.a);
+    } else {
+        float4 h = tex2D(src, v_uv);
+        out_color = float4(min(h.rgb * a.z, float3(1.0, 1.0, 1.0)), h.a * a.y);
+    }
+    return out_color;
+}

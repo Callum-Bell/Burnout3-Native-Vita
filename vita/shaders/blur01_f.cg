@@ -1,0 +1,53 @@
+// RACE-60 GPU-B (B3VITA_GXM_ZOOMBLUR_MERGE=1): the zoom blur chain's pass 0 (blur_f.cg mode 0: the 3D copied into H0 x
+// the gain, clamped; alpha the mask) and pass 1 (mode 1: H0 50 / 50 with itself sampled towards the centre) in one scene
+// into H1: one blur scene a blurred frame fewer (240 x 136 scenes cost mostly their own overhead). H0 is never stored:
+// each H0 texel the pass reads is made again here from the 3D, as pass 0 makes it (the same bilinear read at the texel's
+// centre, x the gain, clamped, rounded to 8 bits), and pass 1's bilinear read of H0 at the zoomed point is done by hand
+// over the four texels (CLAMP at the edges, as zb_tex_). Exact only if that matches the hardware's filter (weights
+// a.x steps, a.z rounding) and its 8-bit store: B3VITA_GXM_ZOOMBLUR_MERGE_VERIFY compares it byte for byte against
+// blur_f's two passes. Paired with fullscreen_v.cg.
+uniform sampler2D src : TEXUNIT0;    // the 3D (bilinear)
+uniform sampler2D mask : TEXUNIT1;   // the radial blur's mask (or white)
+uniform float4 a;   // x: the weights' steps (2^bits; 0 = float weights), y: 0 (a dependent read, as blur0_f.cg), z: the
+                    // weights' rounding (0 truncate, 0.5 nearest), w: 1 = flip
+uniform float4 b;   // centre xy (fractions of the view, y down), radius xy
+uniform float4 c;   // xy: pass 1's zoom towards the centre; z: the RGBAQ gain; w: 1 = mask
+uniform float4 d;   // xy: H's size in texels; zw: 1 / that
+
+float3 q8(float3 v)   // a value as an 8-bit unorm store and read back give it
+{
+    return floor(v * 255.0 + 0.5) / 255.0;
+}
+
+float3 h0(float2 t)   // H0's texel t (whole numbers, already clamped) as pass 0 writes it
+{
+    return q8(min(tex2D(src, (t + 0.5) * d.zw).rgb * c.z, float3(1.0, 1.0, 1.0)));
+}
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    float2 uv = v_uv + a.yy;
+    // pass 0 at this texel (blur_f.cg mode 0 at the same v_uv: the same target size and full-screen triangle)
+    float2 dd = uv - b.xy;
+    float vv = dd.y > 0.0 ? dd.y / b.w : (a.w > 0.5 ? -dd.y / b.w : 0.0);
+    float m = 1.0;
+    if (c.w > 0.5)
+        m = tex2D(mask, float2(abs(dd.x) / b.z, vv)).a;
+    float3 h = q8(min(tex2D(src, uv).rgb * c.z, float3(1.0, 1.0, 1.0)));
+    // pass 1: H0 bilinear at the zoomed point
+    float2 t = (b.xy + c.xy * (uv - b.xy)) * d.xy - 0.5;
+    float2 t0 = floor(t);
+    float2 f = t - t0;
+    if (a.x > 0.5)
+        f = floor(f * a.x + a.z) / a.x;
+    float2 lim = d.xy - 1.0;
+    float2 lo = clamp(t0, float2(0.0, 0.0), lim);
+    float2 hi = clamp(t0 + 1.0, float2(0.0, 0.0), lim);
+    float3 s00 = h0(float2(lo.x, lo.y));
+    float3 s10 = h0(float2(hi.x, lo.y));
+    float3 s01 = h0(float2(lo.x, hi.y));
+    float3 s11 = h0(float2(hi.x, hi.y));
+    float3 zr = lerp(lerp(s00, s10, f.x), lerp(s01, s11, f.x), f.y);
+    float3 z = min(zr * c.z, float3(1.0, 1.0, 1.0));
+    return float4(0.5 * z + 0.5 * h, m);
+}

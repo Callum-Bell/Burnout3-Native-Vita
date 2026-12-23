@@ -1,0 +1,14 @@
+// FX-1 bloom fast chain (B3VITA_GXM_BLOOM_VARY=1), A: each texel of the half-size buffer A reads its 2 x 2 pixels of the
+// stored 3D at four interpolated coordinates (non-dependent reads). Paired with bloomav_f.cg.
+uniform float4 d;    // xy: half a source pixel (uv)
+void main(float2 corner : POSITION,
+          out float4 o_pos : POSITION,
+          out float2 t0 : TEXCOORD0, out float2 t1 : TEXCOORD1, out float2 t2 : TEXCOORD2, out float2 t3 : TEXCOORD3)
+{
+    float2 p = corner;
+    t0 = p + float2(-d.x, -d.y);
+    t1 = p + float2(d.x, -d.y);
+    t2 = p + float2(-d.x, d.y);
+    t3 = p + float2(d.x, d.y);
+    o_pos = float4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+}

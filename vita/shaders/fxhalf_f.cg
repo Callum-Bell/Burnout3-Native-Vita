@@ -1,0 +1,53 @@
+// RACE-LIMIT WP-8 (vita/src/b3gfx_gxm_fxhalf.inc, B3NATIVE_FX_HALFRES; owner option, NOT exact, default off): the
+// post-fog effect layer's fragment program at 1/div of the 960 x 544 size. Paired with mesh_v.cg (the uber program:
+// shade.x 1, the track model, material type 0). The colour and alpha are mesh_f.cg's track model (FV_MODEL 1, no fog,
+// no sharp threshold) for the effect items: Cv = Ct * Cf (clamped) or Cf, the GS alpha byte, TEST_1's alpha test when
+// FX_ATEST is 1 (AFAIL 0: dropped), alpha = blend_fix or As / 128. The 3D's depth test (GEQUAL, reverse-Z) is done
+// here, as the layer has no depth surface: the frame's depth (force-stored linear DF32 at 960 x 544, read as F32)
+// at this layer pixel's full-size texel against this fragment's z = zt.x + zt.y / w (z_clip = zt.x w + zt.y for the
+// frame's projection). Compiled with FX_ATEST 0 / 1 and FX_TEX 0 / 1 defined (four programs).
+uniform sampler2D tex : TEXUNIT0;
+uniform sampler2D ztex : TEXUNIT1;
+uniform float4 tint;   // a >= 0: blend by this constant (GS ALPHA FIX)
+uniform float4 gs;     // x: GS TEST_1
+uniform float4 zt;     // x, y: z_ndc = x + y / w; z, w: 1 / the depth's width, height
+uniform float4 zt2;    // x: the layer pixel's size in depth texels (div); y: 1 = WPOS y bottom-up; z: the layer's height
+
+// floor(v / 2^sh) mod m for an integer-valued v >= 0 (mesh_f.cg's)
+float bitfield(float v, float div, float m)
+{
+    float q = floor(v / div);
+    return q - m * floor(q / m);
+}
+
+float4 main(float2 v_uv : TEXCOORD0,
+            float4 v_color : TEXCOORD1,
+            float v_w : TEXCOORD3,
+            float4 wpos : WPOS) : COLOR
+{
+    float2 px = floor(wpos.xy);
+    if (zt2.y > 0.5) px.y = zt2.z - 1.0 - px.y;
+    float zs = tex2D(ztex, (px * zt2.x + 0.5) * zt.zw).x;
+    float zf = zt.x + zt.y / v_w;
+    if (zf < zs) discard;
+#if FX_TEX
+    float4 t = tex2D(tex, v_uv);
+    float3 c = min(t.rgb * v_color.rgb, float3(1.0, 1.0, 1.0));
+    float a = floor(t.a * 128.0 * v_color.a);
+#else
+    float3 c = min(v_color.rgb * (128.0 / 255.0), float3(1.0, 1.0, 1.0));
+    float a = floor(v_color.a * 128.0);
+#endif
+#if FX_ATEST
+    float test = floor(gs.x);
+    if (bitfield(test, 1.0, 2.0) != 0.0 && bitfield(test, 4096.0, 4.0) == 0.0) {
+        float atst = bitfield(test, 2.0, 8.0);
+        float aref = bitfield(test, 16.0, 256.0);
+        bool passed = atst == 1.0 || (atst == 2.0 && a < aref) || (atst == 3.0 && a <= aref) || (atst == 4.0 && a == aref) ||
+                      (atst == 5.0 && a >= aref) || (atst == 6.0 && a > aref) || (atst == 7.0 && a != aref);
+        if (!passed) discard;
+    }
+#endif
+    float oa = tint.a >= 0.0 ? tint.a : a / 128.0;
+    return float4(c, oa);
+}

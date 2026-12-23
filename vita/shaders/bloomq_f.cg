@@ -1,0 +1,31 @@
+// FX-1 bloom, Q (B3VITA_GXM_BLOOM): CB3Bloom::FirstDownsample 0x2653B0 + SecondDownsample 0x2651C0 in one pass, from the
+// stored 3D into the quarter-size buffer Q (the PS2's 160 x 112 of a 640 x 448 frame). Each Q texel is 2 x 2 H texels,
+// each H texel the mean of the bright part of its footprint (2 x 2 taps here), H = min(min(mean x k3, 1) x k2, 1)
+// (FirstDownsample's 2:1 copy by RGBAQ k3 and ALPHA FIX k2, each step clamped), Q = min(mean(H) x 135/128, 1).
+// bright(v) = min((v - c) x k1, 1), at least 0 (ALPHA 0xA4 over a fill of c, COLCLAMP). Frame units = GS bytes / 255.
+// Paired with fullscreen_v.cg; no blend.
+uniform sampler2D src : TEXUNIT0;   // the stored 3D (bilinear)
+uniform float4 b;   // c, k1, k2, k3 (k / 128)
+uniform float4 c;   // xy: one Q texel in the source's uv
+
+float3 bright(float3 v)
+{
+    return min(max(v - b.x, float3(0.0, 0.0, 0.0)) * b.y, float3(1.0, 1.0, 1.0));
+}
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    float3 q = float3(0.0, 0.0, 0.0);
+    for (int hy = 0; hy < 2; ++hy)
+        for (int hx = 0; hx < 2; ++hx) {
+            float3 s = float3(0.0, 0.0, 0.0);
+            for (int y = 0; y < 2; ++y)
+                for (int x = 0; x < 2; ++x) {
+                    // taps at the centres of the 4 x 4 grid over the Q texel: ((2 h + t) + 0.5) / 4 - 0.5
+                    float2 o = (float2((float)(2 * hx + x), (float)(2 * hy + y)) + 0.5) * 0.25 - 0.5;
+                    s += bright(tex2D(src, v_uv + o * c.xy).rgb);
+                }
+            q += min(min(s * 0.25 * b.w, float3(1.0, 1.0, 1.0)) * b.z, float3(1.0, 1.0, 1.0));
+        }
+    return float4(min(q * 0.25 * (135.0 / 128.0), float3(1.0, 1.0, 1.0)), 1.0);
+}

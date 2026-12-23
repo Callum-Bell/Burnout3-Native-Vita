@@ -1,0 +1,21 @@
+// FX-1 bloom fast chain, P: bloomp_f.cg's 9 Q taps (offsets 0 / +-1.330130 texels on each axis) as interpolated
+// coordinates. Paired with bloompv_f.cg.
+uniform float4 c;    // xy: 1.330130 Q texels (uv)
+void main(float2 corner : POSITION,
+          out float4 o_pos : POSITION,
+          out float2 v_uv : TEXCOORD0,
+          out float2 q1 : TEXCOORD1, out float2 q2 : TEXCOORD2, out float2 q3 : TEXCOORD3, out float2 q4 : TEXCOORD4,
+          out float2 q5 : TEXCOORD5, out float2 q6 : TEXCOORD6, out float2 q7 : TEXCOORD7, out float2 q8 : TEXCOORD8)
+{
+    float2 p = corner;
+    v_uv = p;
+    q1 = p + float2(c.x, 0.0);
+    q2 = p - float2(c.x, 0.0);
+    q3 = p + float2(0.0, c.y);
+    q4 = p + float2(c.x, c.y);
+    q5 = p + float2(-c.x, c.y);
+    q6 = p - float2(0.0, c.y);
+    q7 = p + float2(c.x, -c.y);
+    q8 = p - float2(c.x, c.y);
+    o_pos = float4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+}

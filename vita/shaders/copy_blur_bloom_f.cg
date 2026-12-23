@@ -1,0 +1,19 @@
+// FX-1 bloom (B3VITA_GXM_BLOOM) with the zoom blur's fold (copy_blur_f.cg): the 3D's copy, the zoom blur's composite and
+// CB3Bloom::CopyToScreen's add in one pass with no blend. The PS2 adds the glow before the zoom blur (CB3World::Render:
+// bloom, sun corona, then the blur); the glow is a smooth quarter-size picture, so blur(frame + glow) ~ blur(frame) + glow
+// and the glow is added after the lerp here. RGB = min(lerp(copy, min(blur x colour, 1), blur.a x amount) + P x
+// intensity, 1), alpha = the copy's. Paired with fullscreen_v.cg.
+uniform sampler2D scene : TEXUNIT0;   // the stored 3D (its own filter, as copy_f)
+uniform sampler2D blur : TEXUNIT1;    // the blur chain's last buffer (bilinear)
+uniform sampler2D glow : TEXUNIT2;    // the kept P (bilinear)
+uniform float4 a;   // y: amount, z: colour, w: the glow's intensity
+
+float4 main(float2 v_uv : TEXCOORD0) : COLOR
+{
+    float4 s = tex2D(scene, v_uv);
+    float4 h = tex2D(blur, v_uv);
+    float3 z = min(h.rgb * a.z, float3(1.0, 1.0, 1.0));
+    float t = h.a * a.y;
+    float3 p = tex2D(glow, v_uv).rgb * a.w;
+    return float4(min(z * t + s.rgb * (1.0 - t) + p, float3(1.0, 1.0, 1.0)), s.a);
+}

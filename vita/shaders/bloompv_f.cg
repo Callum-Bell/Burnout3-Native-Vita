@@ -1,0 +1,22 @@
+// FX-1 bloom fast chain, P: bloomp_f.cg (Blur's four passes as the 9-tap kernel, then Blend with the kept P) with every
+// read at an interpolated coordinate of bloompv_v.cg. Paired with bloompv_v.cg.
+uniform sampler2D q : TEXUNIT0;    // Q (bilinear, clamped)
+uniform sampler2D p : TEXUNIT1;    // the kept P (the same size)
+uniform float4 b;   // x: w, y: kn, z: 1 = reset, w: 1 = freeze
+
+float4 main(float2 v_uv : TEXCOORD0, float2 q1 : TEXCOORD1, float2 q2 : TEXCOORD2, float2 q3 : TEXCOORD3, float2 q4 : TEXCOORD4,
+            float2 q5 : TEXCOORD5, float2 q6 : TEXCOORD6, float2 q7 : TEXCOORD7, float2 q8 : TEXCOORD8) : COLOR
+{
+    const float w0 = 0.368456;
+    const float w1 = 0.368356;
+    float3 r0 = w0 * tex2D(q, v_uv).rgb + w1 * (tex2D(q, q1).rgb + tex2D(q, q2).rgb);
+    float3 rp = w0 * tex2D(q, q3).rgb + w1 * (tex2D(q, q4).rgb + tex2D(q, q5).rgb);
+    float3 rm = w0 * tex2D(q, q6).rgb + w1 * (tex2D(q, q7).rgb + tex2D(q, q8).rgb);
+    float3 bq = min(w0 * r0 + w1 * (rp + rm), float3(1.0, 1.0, 1.0));
+    float3 old = tex2D(p, v_uv).rgb;
+    float3 r;
+    if (b.w > 0.5) r = old;
+    else if (b.z > 0.5) r = bq;
+    else r = min(b.x * bq + b.y * old, float3(1.0, 1.0, 1.0));
+    return float4(r, 1.0);
+}
